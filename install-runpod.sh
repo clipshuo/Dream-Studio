@@ -5,15 +5,19 @@
 # Tout va sur le disque local du pod, rien sur le volume.
 # Relancer le script reprend la ou il s'etait arrete.
 #
-# AVANT DE LANCER :
-#   1. Va sur https://huggingface.co/Lightricks/LTX-2.5 et accepte la licence ("Agree and Access")
-#   2. Cree un token (lecture) sur https://huggingface.co/settings/tokens
-#   3. export HF_TOKEN=hf_xxx
-#   4. Dans RunPod, "Edit Pod" > "Expose HTTP Ports" : ajoute 8189 (et 7860 si tu ouvres ComfyUI)
+# INSTALLATION (dans le terminal du pod) :
+#   git clone https://github.com/clipshuo/Dream-Studio.git /root/Dream-Studio
+#   bash /root/Dream-Studio/install-runpod.sh install
+# Le script demande lui-meme le jeton Hugging Face (saisie masquee) s'il en a besoin.
 #
-# Pour les images Nano Banana (Vertex AI) :
-#   depose le fichier JSON du compte de service dans /root (ex. /root/vertex-key.json)
-#   ou fais : export GOOGLE_APPLICATION_CREDENTIALS=/chemin/du/fichier.json
+# AVANT DE LANCER :
+#   1. Accepte la licence sur https://huggingface.co/Lightricks/LTX-2.5 ("Agree and Access")
+#      et sur https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler
+#   2. Cree un jeton (lecture) sur https://huggingface.co/settings/tokens
+#   3. Dans RunPod, "Expose HTTP Ports" : 8189 (et 7860 si tu ouvres ComfyUI)
+#
+# Pour les images Nano Banana (Vertex AI) : depose le fichier JSON du compte de service
+#   dans /root sous le nom vertex-key.json, puis : dream mcp-install
 
 BASE=${LTX_BASE:-/root}
 SOI=$(readlink -f "$0")
@@ -133,6 +137,14 @@ LISTE
   fi
 }
 
+modeles_manquants() {
+  local dossier nom lien besoin
+  while IFS='|' read -r dossier nom lien besoin; do
+    [ "$besoin" = requis ] && ! complet "$MODELS/$dossier/$nom" && return 0
+  done < <(liste_modeles)
+  return 1
+}
+
 sur_disque() { local k; k=$(du -k "$1" 2>/dev/null | cut -f1); echo $(( ${k:-0} * 1024 )); }
 complet()    { [ -s "$1" ] && [ ! -e "$1.aria2" ]; }
 go()         { awk -v o="$1" 'BEGIN{ if (o>=1e9) printf "%.1f Go", o/1e9; else printf "%.0f Mo", o/1e6 }'; }
@@ -231,13 +243,42 @@ arreter_comfy() {
   return 0
 }
 
+# Le serveur MCP a son propre environnement Python ($MCP_DIR/venv) : ses bibliotheques
+# ne touchent ni a celles du systeme ni a celles de ComfyUI, et inversement.
+MCP_PY=$MCP_DIR/venv/bin/python
+MCP_LIBS=("mcp>=1.30,<3" "httpx>=0.27" "google-genai>=1.40" pillow uvicorn starlette)
+creer_venv_mcp() {
+  local v
+  "$MCP_PY" -m pip --version > /dev/null 2>&1 && return 0
+  rm -rf "$MCP_DIR/venv"
+  python3 -m venv "$MCP_DIR/venv" && return 0
+  # Sur Debian et Ubuntu, le module venv est un paquet a part.
+  v=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+  rm -rf "$MCP_DIR/venv"
+  apt-get install -y "python$v-venv" || apt-get install -y python3-venv
+  python3 -m venv "$MCP_DIR/venv" && return 0
+  rm -rf "$MCP_DIR/venv"
+  python3 -m pip install virtualenv && python3 -m virtualenv "$MCP_DIR/venv"
+}
+libs_mcp_ok() { "$MCP_PY" -c 'import mcp, httpx, google.genai, uvicorn, starlette, PIL' >> "$LOG.detail" 2>&1; }
+preparer_venv_mcp() {
+  mkdir -p "$MCP_DIR"
+  avec_attente "Environnement Python du MCP" creer_venv_mcp || return 1
+  avec_attente "Bibliotheques du MCP" "$MCP_PY" -m pip install "${MCP_LIBS[@]}" || return 1
+  libs_mcp_ok
+}
+
 demarrer_mcp() {
   if [ -n "$(mcp_pid)" ]; then
     ok "MCP tourne deja"
     return 0
   fi
   if [ ! -f "$MCP_DIR/server.py" ]; then
-    alerte "MCP non installe (server.py manquant)"
+    alerte "MCP non installe (server.py manquant) : lance 'dream mcp-install'"
+    return 1
+  fi
+  if ! libs_mcp_ok; then
+    alerte "Bibliotheques du MCP absentes ou incompletes : lance 'dream mcp-install'"
     return 1
   fi
   [ -n "$GOOGLE_APPLICATION_CREDENTIALS" ] && [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ] \
@@ -249,7 +290,7 @@ demarrer_mcp() {
     GOOGLE_CLOUD_PROJECT="$GOOGLE_CLOUD_PROJECT" GOOGLE_CLOUD_LOCATION="$GOOGLE_CLOUD_LOCATION")
   [ -n "$GOOGLE_APPLICATION_CREDENTIALS" ] && e+=(GOOGLE_APPLICATION_CREDENTIALS="$GOOGLE_APPLICATION_CREDENTIALS")
   [ -n "$GEMINI_MODEL" ] && e+=(GEMINI_MODEL="$GEMINI_MODEL")
-  setsid nohup env "${e[@]}" python3 -u "$MCP_DIR/server.py" > "$MLOG" 2>&1 < /dev/null &
+  setsid nohup env "${e[@]}" "$MCP_PY" -u "$MCP_DIR/server.py" > "$MLOG" 2>&1 < /dev/null &
   local s=0
   until mcp_repond || [ $s -ge 30 ]; do
     sleep 1; s=$((s + 1))
@@ -260,10 +301,11 @@ demarrer_mcp() {
 }
 
 # ---------- Installation complete ----------
-installation() {
-  local debut=$SECONDS libre n=0 nb dossier nom lien besoin v
+installation_debut() {
+  local libre n=0 nb dossier nom lien besoin v
+  debut=$SECONDS
   : > "$LOG.detail"
-  echo "${B}Installation LTX-2.5 + ComfyUI + MCP${N}"
+  echo "${B}Installation de Dream-Studio : ComfyUI, LTX-2.5, Krea 2 et serveur MCP${N}"
 
   etape 1 "Verification de la machine"
   command -v nvidia-smi > /dev/null || echec "aucune carte Nvidia sur ce pod"
@@ -279,12 +321,14 @@ installation() {
   ok "PyTorch $(python3 -c 'import torch; print(torch.__version__)') utilise bien la carte"
   python3 -c 'import torch; assert int((torch.version.cuda or "0").split(".")[0]) >= 13' 2>> "$LOG.detail" \
     || alerte "PyTorch est compile pour CUDA $(python3 -c 'import torch; print(torch.version.cuda)') : ComfyUI recommande CUDA 13 (cu130) ou plus. En cas d'erreur au demarrage, prends un template plus recent."
-  if [ -z "$HF_TOKEN" ]; then
-    alerte "HF_TOKEN absent : les modeles LTX-2.5 sont 'gated'"
-    alerte "Fais : export HF_TOKEN=hf_xxx   puis relance dream install"
-    echec "HF_TOKEN requis pour telecharger les modeles LTX-2.5"
+  if [ -n "$HF_TOKEN" ]; then
+    ok "Jeton Hugging Face present"
+  elif modeles_manquants; then
+    alerte "Jeton Hugging Face absent : les modeles LTX-2.5 sont 'gated'"
+    echec "relance 'dream install' dans un terminal : il te demandera le jeton (ou fais avant : export HF_TOKEN=hf_xxx)"
+  else
+    ok "Modeles principaux deja la, pas besoin du jeton Hugging Face"
   fi
-  ok "HF_TOKEN present"
   libre=$(df -B1 --output=avail "$BASE" | tail -1)
   if [ ! -s "$MODELS/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors" ]; then
     if [ "$(profil)" = 48go ]; then besoin=90; else besoin=70; fi
@@ -301,7 +345,7 @@ installation() {
     avec_attente "Installation" apt-get install -y aria2 ffmpeg git curl procps libgl1 libglib2.0-0 || echec "installation des outils"
     ok "aria2, ffmpeg, git"
   fi
-  verifier_acces_hf
+  [ -n "$HF_TOKEN" ] && verifier_acces_hf
 
   etape 3 "ComfyUI et extension LTXVideo"
   if [ -d "$COMFY/.git" ]; then
@@ -326,8 +370,6 @@ installation() {
   if [ -f "$ext/ComfyUI-LTXVideo/requirements.txt" ]; then
     avec_attente "Installation LTXVideo requirements" python3 -m pip install -c "$BASE/dream-studio-contraintes.txt" -r "$ext/ComfyUI-LTXVideo/requirements.txt" || alerte "requirements LTXVideo partiellement installes (les videos du MCP n'en dependent pas)"
   fi
-  # Versions du SDK mcp avec lesquelles le serveur a ete teste : 1.30 et 2.x.
-  avec_attente "Installation MCP + Vertex AI" python3 -m pip install -c "$BASE/dream-studio-contraintes.txt" "mcp>=1.30,<3" "httpx>=0.27" "google-genai>=1.40" pillow uvicorn starlette || alerte "MCP/Vertex partiellement installe"
   ok "Bibliotheques installees"
 
   etape 5 "Modeles LTX-2.5"
@@ -340,7 +382,10 @@ installation() {
     fi
   done < <(liste_modeles)
 
-  etape 6 "MCP Server"
+}
+
+# Ecrit le serveur MCP et ses workflows dans $MCP_DIR (fichiers embarques dans ce script).
+ecrire_mcp() {
   mkdir -p "$MCP_DIR/workflows"
   cat > "$MCP_DIR/workflows/i2v.json" <<'WFJSON'
 {
@@ -4392,9 +4437,24 @@ if __name__ == "__main__":
     uvicorn.run(build_app(), host=MCP_HOST, port=MCP_PORT, log_level="warning")
 MCPPY
   chmod +x "$MCP_DIR/server.py"
-  python3 -c 'import mcp, httpx, google.genai, uvicorn, PIL' >> "$LOG.detail" 2>&1 \
-    || alerte "bibliotheques du MCP incompletes, voir $LOG.detail"
-  ok "MCP server installe dans $MCP_DIR"
+}
+
+# Installe ou repare le serveur MCP seul, sans toucher a ComfyUI ni aux modeles.
+installer_mcp() {
+  if preparer_venv_mcp; then
+    ok "Bibliotheques du MCP installees dans $MCP_DIR/venv"
+  else
+    alerte "Bibliotheques du MCP non installees. Detail : tail -n 40 $LOG.detail"
+    alerte "ComfyUI et les modeles ne sont pas concernes. Pour reessayer : dream mcp-install"
+  fi
+  ecrire_mcp
+  ok "Serveur MCP installe dans $MCP_DIR"
+}
+
+installation() {
+  installation_debut
+  etape 6 "Serveur MCP"
+  installer_mcp
 
   etape 7 "Demarrage"
   demarrer || echec "ComfyUI n'a pas demarre, voir $CLOG"
@@ -4422,6 +4482,17 @@ lancer() {
   if pgrep -f "$SOI _travail" > /dev/null; then
     echo "Installation deja en cours, je l'affiche."
   else
+    # Le jeton Hugging Face n'est demande que s'il manque et qu'il reste des modeles a telecharger.
+    # Saisie masquee : il n'apparait ni a l'ecran ni dans un journal, et n'est pas garde sur le disque.
+    if [ -z "$HF_TOKEN" ] && [ -t 0 ] && modeles_manquants; then
+      echo "Il faut un jeton Hugging Face (lecture) pour telecharger les modeles."
+      echo "  1. Accepte la licence : https://huggingface.co/Lightricks/LTX-2.5"
+      echo "  2. Cree le jeton      : https://huggingface.co/settings/tokens"
+      read -rs -p "Colle ton jeton ici puis Entree (rien ne s'affiche, c'est normal) : " HF_TOKEN; echo
+      HF_TOKEN=$(printf '%s' "$HF_TOKEN" | tr -d '[:space:]')
+      [ -n "$HF_TOKEN" ] || { echo "Aucun jeton saisi, j'arrete la."; exit 1; }
+    fi
+    export HF_TOKEN
     : > "$LOG"
     setsid nohup bash "$SOI" _travail > "$LOG" 2>&1 < /dev/null &
   fi
@@ -4487,6 +4558,11 @@ case ${1:-suivi} in
              if demarrer; then ok "ComfyUI : $(adresse)  (port $PORT a exposer dans RunPod)"; else exit 1; fi ;;
   fermer|close) garder COMFY_LISTEN 127.0.0.1; COMFY_LISTEN=127.0.0.1; arreter_comfy
              if demarrer; then ok "ComfyUI n'est plus joignable que depuis le pod"; else exit 1; fi ;;
+  mcp-install|reparer-mcp)
+             p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
+             ln -sf "$SOI" /usr/local/bin/dream 2>/dev/null; ln -sf "$SOI" /usr/local/bin/ltx 2>/dev/null
+             installer_mcp
+             if demarrer_mcp; then ok "MCP : $(mcp_adresse)"; else exit 1; fi ;;
   mcp)       if demarrer_mcp; then ok "$(mcp_adresse)"; else exit 1; fi ;;
   stopmcp)   p=$(mcp_pid); if [ -n "$p" ]; then kill "$p"; ok "MCP arrete"; else echo "MCP ne tourne pas"; fi ;;
   adresse|url) echo "ComfyUI : $(adresse)"; echo "MCP     : $(mcp_adresse)" ;;
@@ -4502,6 +4578,7 @@ case ${1:-suivi} in
      echo "dream ouvrir     rend ComfyUI public (sans mot de passe)"
      echo "dream fermer     remet ComfyUI en prive"
      echo "dream mcp        demarre le serveur MCP"
+     echo "dream mcp-install  reinstalle le serveur MCP seul (sans toucher au reste)"
      echo "dream stopmcp    arrete le serveur MCP"
      echo "dream adresse    affiche les adresses (celle du MCP contient le secret)"
      echo "dream secret     change l'adresse secrete du MCP"

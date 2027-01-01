@@ -1,8 +1,23 @@
 MCPPY
   chmod +x "$MCP_DIR/server.py"
-  python3 -c 'import mcp, httpx, google.genai, uvicorn, PIL' >> "$LOG.detail" 2>&1 \
-    || alerte "bibliotheques du MCP incompletes, voir $LOG.detail"
-  ok "MCP server installe dans $MCP_DIR"
+}
+
+# Installe ou repare le serveur MCP seul, sans toucher a ComfyUI ni aux modeles.
+installer_mcp() {
+  if preparer_venv_mcp; then
+    ok "Bibliotheques du MCP installees dans $MCP_DIR/venv"
+  else
+    alerte "Bibliotheques du MCP non installees. Detail : tail -n 40 $LOG.detail"
+    alerte "ComfyUI et les modeles ne sont pas concernes. Pour reessayer : dream mcp-install"
+  fi
+  ecrire_mcp
+  ok "Serveur MCP installe dans $MCP_DIR"
+}
+
+installation() {
+  installation_debut
+  etape 6 "Serveur MCP"
+  installer_mcp
 
   etape 7 "Demarrage"
   demarrer || echec "ComfyUI n'a pas demarre, voir $CLOG"
@@ -30,6 +45,17 @@ lancer() {
   if pgrep -f "$SOI _travail" > /dev/null; then
     echo "Installation deja en cours, je l'affiche."
   else
+    # Le jeton Hugging Face n'est demande que s'il manque et qu'il reste des modeles a telecharger.
+    # Saisie masquee : il n'apparait ni a l'ecran ni dans un journal, et n'est pas garde sur le disque.
+    if [ -z "$HF_TOKEN" ] && [ -t 0 ] && modeles_manquants; then
+      echo "Il faut un jeton Hugging Face (lecture) pour telecharger les modeles."
+      echo "  1. Accepte la licence : https://huggingface.co/Lightricks/LTX-2.5"
+      echo "  2. Cree le jeton      : https://huggingface.co/settings/tokens"
+      read -rs -p "Colle ton jeton ici puis Entree (rien ne s'affiche, c'est normal) : " HF_TOKEN; echo
+      HF_TOKEN=$(printf '%s' "$HF_TOKEN" | tr -d '[:space:]')
+      [ -n "$HF_TOKEN" ] || { echo "Aucun jeton saisi, j'arrete la."; exit 1; }
+    fi
+    export HF_TOKEN
     : > "$LOG"
     setsid nohup bash "$SOI" _travail > "$LOG" 2>&1 < /dev/null &
   fi
@@ -95,6 +121,11 @@ case ${1:-suivi} in
              if demarrer; then ok "ComfyUI : $(adresse)  (port $PORT a exposer dans RunPod)"; else exit 1; fi ;;
   fermer|close) garder COMFY_LISTEN 127.0.0.1; COMFY_LISTEN=127.0.0.1; arreter_comfy
              if demarrer; then ok "ComfyUI n'est plus joignable que depuis le pod"; else exit 1; fi ;;
+  mcp-install|reparer-mcp)
+             p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
+             ln -sf "$SOI" /usr/local/bin/dream 2>/dev/null; ln -sf "$SOI" /usr/local/bin/ltx 2>/dev/null
+             installer_mcp
+             if demarrer_mcp; then ok "MCP : $(mcp_adresse)"; else exit 1; fi ;;
   mcp)       if demarrer_mcp; then ok "$(mcp_adresse)"; else exit 1; fi ;;
   stopmcp)   p=$(mcp_pid); if [ -n "$p" ]; then kill "$p"; ok "MCP arrete"; else echo "MCP ne tourne pas"; fi ;;
   adresse|url) echo "ComfyUI : $(adresse)"; echo "MCP     : $(mcp_adresse)" ;;
@@ -110,6 +141,7 @@ case ${1:-suivi} in
      echo "dream ouvrir     rend ComfyUI public (sans mot de passe)"
      echo "dream fermer     remet ComfyUI en prive"
      echo "dream mcp        demarre le serveur MCP"
+     echo "dream mcp-install  reinstalle le serveur MCP seul (sans toucher au reste)"
      echo "dream stopmcp    arrete le serveur MCP"
      echo "dream adresse    affiche les adresses (celle du MCP contient le secret)"
      echo "dream secret     change l'adresse secrete du MCP"

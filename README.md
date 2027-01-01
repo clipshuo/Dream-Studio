@@ -34,20 +34,17 @@ Un profil 24 à 32 Go existe aussi.
 2. Dans RunPod, expose le port HTTP `8189` (et `7860` seulement si tu veux ouvrir ComfyUI).
 3. Dans le terminal du pod :
    ```bash
-   export HF_TOKEN=hf_xxx
+   git clone https://github.com/clipshuo/Dream-Studio.git /root/Dream-Studio
+   bash /root/Dream-Studio/install-runpod.sh install
    ```
-4. Envoie [`install-runpod.sh`](install-runpod.sh) sur le pod et lance-le :
-   ```bash
-   bash install-runpod.sh install
-   ```
-   Autre façon, sans envoyer de fichier : colle tout le contenu de
-   [`runpod/install-runpod-a-coller.txt`](runpod/install-runpod-a-coller.txt) dans le terminal.
+   Le script demande ton token Hugging Face en saisie masquée. Il n'est écrit nulle part.
    L'installation reprend où elle s'était arrêtée si on la relance.
+4. Ensuite, tout passe par la commande `dream` (voir plus bas).
 5. À la fin, le script affiche l'adresse du MCP. Ajoute-la comme connecteur personnalisé dans ton assistant.
    **Cette adresse contient un secret : ne la partage pas.**
 
-Pour les images Nano Banana, dépose le fichier de clé du compte de service Google sur le pod et indique son chemin
-(voir [`.env.example`](.env.example)). Sans lui, les vidéos marchent, pas les images Nano Banana.
+Pour les images Nano Banana, dépose le fichier de clé du compte de service Google sur le pod sous
+`/root/vertex-key.json`, puis lance `dream mcp-install`. Sans lui, les vidéos marchent, pas les images Nano Banana.
 
 ### Commandes
 
@@ -58,6 +55,7 @@ Pour les images Nano Banana, dépose le fichier de clé du compte de service Goo
 | `dream start` / `dream stop` | Démarre ou arrête ComfyUI |
 | `dream ouvrir` / `dream fermer` | Rend ComfyUI public (sans mot de passe) ou privé |
 | `dream mcp` / `dream stopmcp` | Démarre ou arrête le serveur MCP |
+| `dream mcp-install` | Réinstalle le serveur MCP seul, sans toucher à ComfyUI ni aux modèles |
 | `dream adresse` | Affiche les adresses (celle du MCP contient le secret) |
 | `dream secret` | Change l'adresse secrète du MCP |
 | `dream logs` / `dream mcplog` | Journaux de ComfyUI et du MCP |
