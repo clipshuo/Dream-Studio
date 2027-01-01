@@ -1,0 +1,17 @@
+name: Verifications
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntaxe Python
+        run: python3 -m py_compile mcp/server.py runpod/sources/server-provisoire.py
+      - name: JSON valides
+        run: for f in workflows/*.json images-realistes/*.json; do python3 -m json.tool "$f" > /dev/null || exit 1; done
+      - name: Script assemble a jour
+        run: |
+          bash runpod/sources/assembler.sh
+          git diff --exit-code -- install-runpod.sh runpod/install-runpod-a-coller.txt

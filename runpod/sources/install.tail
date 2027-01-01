@@ -1,0 +1,118 @@
+MCPPY
+  chmod +x "$MCP_DIR/server.py"
+  python3 -c 'import mcp, httpx, google.genai, uvicorn, PIL' >> "$LOG.detail" 2>&1 \
+    || alerte "bibliotheques du MCP incompletes, voir $LOG.detail"
+  ok "MCP server installe dans $MCP_DIR"
+
+  etape 7 "Demarrage"
+  demarrer || echec "ComfyUI n'a pas demarre, voir $CLOG"
+  ok "ComfyUI repond"
+  if demarrer_mcp; then
+    ok "MCP repond sur le port $MCP_PORT"
+  else
+    alerte "MCP non demarre, voir : dream mcplog"
+  fi
+
+  echo
+  echo "${V}${B}TERMINE en $(( (SECONDS - debut) / 60 )) min.${N}"
+  echo "ComfyUI : ${B}$(adresse)${N}"
+  echo "MCP     : ${B}$(mcp_adresse)${N}"
+  echo "  Ajoute cette URL comme connecteur personnalise dans Claude."
+  echo "  Elle contient un secret : ne la partage pas. Pour la changer : dream secret"
+  echo "  Le port $MCP_PORT doit etre dans 'Expose HTTP Ports' du pod RunPod."
+  echo "Pour suivre le GPU : ${B}dream${N}"
+  echo "@@FIN@@"
+}
+
+lancer() {
+  # Installe la commande "dream" ("ltx" reste accepte, c'est la meme chose).
+  ln -sf "$SOI" /usr/local/bin/dream 2>/dev/null; ln -sf "$SOI" /usr/local/bin/ltx 2>/dev/null
+  if pgrep -f "$SOI _travail" > /dev/null; then
+    echo "Installation deja en cours, je l'affiche."
+  else
+    : > "$LOG"
+    setsid nohup bash "$SOI" _travail > "$LOG" 2>&1 < /dev/null &
+  fi
+  echo "Ctrl+C ferme l'affichage sans arreter l'installation. Pour le rouvrir : dream install"
+  echo
+  tail -n +1 -f "$LOG" | while IFS= read -r -d '' -n 1 c || [ -n "$c" ]; do
+    ligne+=$c
+    case $c in $'\n'|$'\r') ligne= ;; esac
+    if [ "$ligne" = "@@FIN@@" ]; then printf '\r\e[K'; pkill -P $$ tail; break; fi
+    printf '%s' "$c"
+  done
+  echo
+}
+
+# ---------- Suivi en direct ----------
+phase() {
+  local l
+  l=$(tail -c 20000 "$CLOG" 2>/dev/null | tr '\r' '\n' | sed 's/\x1b\[[0-9;]*m//g' | grep -aE 'got prompt|Loading|LoRA|[0-9]+/[0-9]+ \[|Prompt executed|Exception|OutOfMemory|out of memory' | tail -1)
+  case $l in
+    '')                                 echo "En attente" ;;
+    *'Prompt executed'*)                echo "${V}Termine${N}" ;;
+    *Exception*|*OutOfMemory*|*'out of memory'*) echo "${R}Erreur${N} : ${l:0:150}" ;;
+    *'got prompt'*)                     echo "Preparation" ;;
+    *'Loading'*)                        echo "Chargement modele" ;;
+    *)                                  echo "Calcul : ${l:0:150}" ;;
+  esac
+}
+
+suivi() {
+  local g
+  trap 'echo; exit 0' INT
+  while true; do
+    g=$(nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -1)
+    clear
+    echo "${B}LTX-2.5 + MCP - suivi en direct${N}   $(date +%H:%M:%S)   (Ctrl+C pour fermer)"
+    echo
+    if comfy_repond; then echo "  ComfyUI   ${V}en marche${N}   $(adresse)"
+    elif [ -n "$(comfy_pid)" ]; then echo "  ComfyUI   ${J}demarrage${N}"
+    else echo "  ComfyUI   ${R}arrete${N}   (dream start)"; fi
+    if mcp_repond; then echo "  MCP       ${V}en marche${N}   (adresse : dream adresse)"
+    elif [ -n "$(mcp_pid)" ]; then echo "  MCP       ${J}demarrage${N}"
+    else echo "  MCP       ${R}arrete${N}   (dream mcp)"; fi
+    awk -F', ' '{printf "  Carte     %s, %s C\n  GPU       %s %%\n  VRAM      %.1f / %.0f Go\n", $1, $5, $2, $3/1024, $4/1024}' <<< "$g"
+    echo "  Disque    $(go "$(df -B1 --output=avail "$BASE" | tail -1)") libres"
+    echo
+    echo "  ${B}Etat${N}      $(phase)"
+    echo
+    echo "  Derniers messages :"
+    tail -c 8000 "$CLOG" 2>/dev/null | tr '\r' '\n' | sed 's/\x1b\[[0-9;]*m//g' | grep -av '^[[:space:]]*$' | tail -6 | cut -c1-150 | sed 's/^/    /'
+    sleep 2
+  done
+}
+
+charger_env
+case ${1:-suivi} in
+  installer|install) lancer ;;
+  _travail)  installation ;;
+  suivi|status) suivi ;;
+  demarrer|start) if demarrer; then ok "ComfyUI : $(adresse)"; else exit 1; fi ;;
+  arreter|stop) if arreter_comfy; then ok "ComfyUI arrete"; else echo "ComfyUI ne tourne pas"; fi ;;
+  ouvrir|open) garder COMFY_LISTEN 0.0.0.0; COMFY_LISTEN=0.0.0.0; arreter_comfy
+             alerte "ComfyUI devient public, sans mot de passe, pour qui connait l'adresse du pod"
+             if demarrer; then ok "ComfyUI : $(adresse)  (port $PORT a exposer dans RunPod)"; else exit 1; fi ;;
+  fermer|close) garder COMFY_LISTEN 127.0.0.1; COMFY_LISTEN=127.0.0.1; arreter_comfy
+             if demarrer; then ok "ComfyUI n'est plus joignable que depuis le pod"; else exit 1; fi ;;
+  mcp)       if demarrer_mcp; then ok "$(mcp_adresse)"; else exit 1; fi ;;
+  stopmcp)   p=$(mcp_pid); if [ -n "$p" ]; then kill "$p"; ok "MCP arrete"; else echo "MCP ne tourne pas"; fi ;;
+  adresse|url) echo "ComfyUI : $(adresse)"; echo "MCP     : $(mcp_adresse)" ;;
+  secret)    p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
+             MCP_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'); garder MCP_SECRET "$MCP_SECRET"
+             if demarrer_mcp; then ok "Nouvelle adresse (l'ancienne ne marche plus) : $(mcp_adresse)"; else exit 1; fi ;;
+  journal|logs) tail -n 100 -f "$CLOG" ;;
+  mcplog)    tail -n 100 -f "$MLOG" ;;
+  *) echo "dream            suivi en direct (GPU, ComfyUI, MCP)"
+     echo "dream install    installe ou reprend l'installation"
+     echo "dream start      demarre ComfyUI"
+     echo "dream stop       arrete ComfyUI"
+     echo "dream ouvrir     rend ComfyUI public (sans mot de passe)"
+     echo "dream fermer     remet ComfyUI en prive"
+     echo "dream mcp        demarre le serveur MCP"
+     echo "dream stopmcp    arrete le serveur MCP"
+     echo "dream adresse    affiche les adresses (celle du MCP contient le secret)"
+     echo "dream secret     change l'adresse secrete du MCP"
+     echo "dream logs       journal de ComfyUI"
+     echo "dream mcplog     journal du MCP" ;;
+esac

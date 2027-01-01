@@ -1,0 +1,132 @@
+# 🎬 Dream-Studio
+
+Un studio de génération d'images et de vidéos, à soi, piloté par une IA.
+
+Tu donnes une idée ou un script à ton assistant (Claude, par exemple). Il découpe l'histoire en plans,
+crée les images, anime chaque plan, puis monte le film. Tout tourne sur un pod GPU loué à l'heure,
+avec des modèles ouverts.
+
+> **État du projet : version de départ, pas encore essayée sur une vraie carte graphique.**
+> Le détail de ce qui est vérifié est [plus bas](#-ce-qui-est-testé-et-ce-qui-ne-lest-pas). À lire avant de s'en servir.
+
+## ✨ Ce que ça fait
+
+| Étape | Outil |
+|---|---|
+| Idée ou script vers une liste de plans | Serveur MCP (`mcp/server.py`) |
+| Images | Nano Banana (Google Vertex AI) ou Krea 2 Turbo sur le pod pour le réalisme |
+| Animation des plans, avec le son | LTX-2.5 dans ComfyUI |
+| Montage final | ffmpeg |
+
+```
+Assistant IA  ──MCP──►  Serveur MCP (port 8189)  ──►  ComfyUI (port 7860)  ──►  LTX-2.5, Krea 2
+                              │
+                              └──►  Vertex AI (Nano Banana)
+```
+
+## 🚀 Démarrage rapide
+
+Matériel visé : un pod RunPod avec une carte de 48 Go (L40S), template PyTorch récent, environ 90 Go de disque libre.
+Un profil 24 à 32 Go existe aussi.
+
+1. Accepte la licence de LTX-2.5 sur <https://huggingface.co/Lightricks/LTX-2.5>, puis crée un token de lecture
+   sur <https://huggingface.co/settings/tokens>.
+2. Dans RunPod, expose le port HTTP `8189` (et `7860` seulement si tu veux ouvrir ComfyUI).
+3. Dans le terminal du pod :
+   ```bash
+   export HF_TOKEN=hf_xxx
+   ```
+4. Envoie [`install-runpod.sh`](install-runpod.sh) sur le pod et lance-le :
+   ```bash
+   bash install-runpod.sh install
+   ```
+   Autre façon, sans envoyer de fichier : colle tout le contenu de
+   [`runpod/install-runpod-a-coller.txt`](runpod/install-runpod-a-coller.txt) dans le terminal.
+   L'installation reprend où elle s'était arrêtée si on la relance.
+5. À la fin, le script affiche l'adresse du MCP. Ajoute-la comme connecteur personnalisé dans ton assistant.
+   **Cette adresse contient un secret : ne la partage pas.**
+
+Pour les images Nano Banana, dépose le fichier de clé du compte de service Google sur le pod et indique son chemin
+(voir [`.env.example`](.env.example)). Sans lui, les vidéos marchent, pas les images Nano Banana.
+
+### Commandes
+
+| Commande | Effet |
+|---|---|
+| `dream` | Suivi en direct (GPU, ComfyUI, MCP) |
+| `dream install` | Installe ou reprend l'installation |
+| `dream start` / `dream stop` | Démarre ou arrête ComfyUI |
+| `dream ouvrir` / `dream fermer` | Rend ComfyUI public (sans mot de passe) ou privé |
+| `dream mcp` / `dream stopmcp` | Démarre ou arrête le serveur MCP |
+| `dream adresse` | Affiche les adresses (celle du MCP contient le secret) |
+| `dream secret` | Change l'adresse secrète du MCP |
+| `dream logs` / `dream mcplog` | Journaux de ComfyUI et du MCP |
+
+## 📁 Contenu du dépôt
+
+| Dossier | Contenu |
+|---|---|
+| [`install-runpod.sh`](install-runpod.sh) | Le script d'installation complet. Il est **fabriqué**, ne pas le modifier à la main. |
+| [`runpod/sources/`](runpod/sources/) | Les morceaux du script (`install.head`, `install.tail`) et `assembler.sh` qui les réunit. |
+| [`mcp/`](mcp/) | Le serveur MCP : projets, storyboard, images, animation, montage. |
+| [`workflows/`](workflows/) | 4 workflows LTX-2.5 pour ComfyUI (texte ou image vers vidéo, standard et DFR). Voir son [README](workflows/README.md). |
+| [`images-realistes/`](images-realistes/) | Workflow Krea 2 Turbo et styles de photo. |
+| [`modeles/`](modeles/) | Listes de modèles par taille de carte. |
+| [`docs/`](docs/) | Constats techniques vérifiés pendant la construction. |
+
+### Refabriquer le script
+
+Après toute modification d'un workflow, du serveur MCP ou des sources :
+
+```bash
+bash runpod/sources/assembler.sh
+```
+
+## ⚙️ Réglages
+
+Tout passe par des variables d'environnement, rien n'est écrit en dur. La liste est dans [`.env.example`](.env.example).
+Sur le pod, les réglages sont gardés dans `/root/dream-studio.env`, lisible par root seul.
+
+## 🔒 Sécurité
+
+- Le serveur MCP est servi sous un chemin secret tiré au hasard. Qui a l'adresse a l'accès. `dream secret` la change.
+- ComfyUI reste privé par défaut. `dream ouvrir` le rend public **sans mot de passe**.
+- Le token Hugging Face n'est envoyé qu'à huggingface.co.
+- Ne mets jamais dans Git un token, un fichier de clé, ou l'adresse de ton pod.
+
+## 🧪 Ce qui est testé et ce qui ne l'est pas
+
+**Vérifié** (sans carte graphique, avec des fichiers de modèles vides) :
+
+- la syntaxe du script et son assemblage ;
+- l'extraction du serveur et des workflows, les commandes start, stop, ouvrir, fermer, mcp, secret ;
+- un appel MCP par le chemin secret ;
+- les 4 workflows vidéo, acceptés par un vrai ComfyUI (commit 507b583) jusqu'au chargement des modèles.
+
+**Pas encore essayé** :
+
+- une génération de vidéo ou d'image sur une vraie carte ;
+- les téléchargements depuis Hugging Face ;
+- Vertex AI (Nano Banana) et le proxy réel de RunPod ;
+- les durées, la mémoire utilisée et la qualité obtenue.
+
+Attends-toi donc à des corrections au premier vrai lancement.
+
+## 📜 Licences
+
+**Le code de ce dépôt n'a pas encore de licence.** Tant qu'il n'y en a pas, tous les droits sont réservés.
+
+Les modèles et outils utilisés ne sont pas fournis ici et gardent chacun leur licence, à respecter :
+
+| Élément | Condition à connaître |
+|---|---|
+| LTX-2.5 (Lightricks) | Accès protégé sur Hugging Face, licence à accepter sur la page du modèle avant de télécharger. |
+| Krea 2 Turbo | Usage commercial gratuit sous 1 M$ de revenus par an. Au-delà, voir la licence du modèle. |
+| Nano Banana (Google) | Service payant, conditions de Google Cloud. |
+| ComfyUI | GPL-3.0. |
+
+Vérifie toujours le texte de la licence sur la page officielle du modèle : il peut changer.
+
+## 🤝 Contribuer
+
+Voir [CONTRIBUTING.md](CONTRIBUTING.md).

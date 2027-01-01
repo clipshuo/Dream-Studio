@@ -1,0 +1,52 @@
+{
+  "_mode_d_emploi": "prompt final = styles[style].avant + ' ' + description du sujet + ' ' + styles[style].apres. Pas de prompt negatif avec ce modele : tout se dit en positif. Decrire le visage avec des details precis (age, forme, grain de peau, taches de rousseur, coiffure) pour eviter le visage generique.",
+  "formats": {
+    "3:4":  [1248, 1664],
+    "4:5":  [1280, 1600],
+    "9:16": [1152, 2048],
+    "1:1":  [1440, 1440],
+    "16:9": [2048, 1152]
+  },
+  "styles": {
+    "iphone": {
+      "avant": "Casual smartphone photo, candid and unposed,",
+      "apres": "Shot on a phone camera, natural uneven lighting, slight motion softness, visible skin texture with pores and small imperfections, no retouching, everyday amateur framing, true-to-life colors."
+    },
+    "flash_digicam": {
+      "avant": "Early 2000s compact digital camera photo with direct on-camera flash,",
+      "apres": "Harsh frontal flash, dark background falloff, slightly overexposed skin highlights, fine sensor noise, party snapshot feeling, real skin texture, imperfect framing."
+    },
+    "selfie_miroir": {
+      "avant": "Mirror selfie taken with a smartphone,",
+      "apres": "Phone held in hand and visible in the mirror, bedroom or bathroom interior, soft indoor light, casual outfit, natural skin with pores, slightly tilted framing, unfiltered social media photo."
+    },
+    "street_style": {
+      "avant": "Street style fashion photograph, full body,",
+      "apres": "Shot on 35mm lens at eye level, overcast daylight, city street background softly out of focus, mid-stride natural pose, detailed fabric texture, realistic skin, fashion week documentary look."
+    },
+    "editorial_mode": {
+      "avant": "High fashion magazine editorial photograph,",
+      "apres": "Shot on medium format camera with 80mm lens, deliberate art-directed pose, sculpted soft key light with gentle shadows, muted refined color palette, visible skin texture and fine hair strands, subtle film grain."
+    },
+    "studio_beaute": {
+      "avant": "Studio beauty portrait, tight framing on the face,",
+      "apres": "Large softbox key light, clean seamless backdrop, 100mm lens, razor sharp eyes, dewy natural skin with pores and peach fuzz, minimal makeup, no plastic smoothing."
+    },
+    "golden_hour": {
+      "avant": "Lifestyle photograph at golden hour,",
+      "apres": "Low warm sunlight from behind, soft lens flare, glowing rim light on hair, 50mm lens at f/1.8, shallow depth of field, relaxed genuine expression, natural skin texture, warm true-to-life tones."
+    },
+    "film_90s": {
+      "avant": "1990s 35mm film photograph,",
+      "apres": "Kodak Portra color rendition, visible film grain, slightly soft focus, warm faded tones, natural window light, candid moment, analog imperfections, realistic skin."
+    },
+    "nuit_neon": {
+      "avant": "Night street photograph lit by neon signs,",
+      "apres": "Mixed magenta and cyan neon light on the face, wet pavement reflections, 35mm lens wide open, high ISO grain, cinematic but candid, realistic skin under colored light."
+    },
+    "quiet_luxury": {
+      "avant": "Understated luxury lifestyle photograph,",
+      "apres": "Neutral beige and cream palette, soft diffused daylight, elegant minimalist interior or terrace, tailored clothing with detailed fabric weave, calm composed pose, natural skin, editorial polish without looking retouched."
+    }
+  }
+}

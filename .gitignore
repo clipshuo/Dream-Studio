@@ -1,0 +1,20 @@
+# Secrets et reglages locaux : ne jamais les envoyer
+.env
+*.env
+!.env.example
+dream-studio.env
+*-key*.json
+gen-lang-client*.json
+service-account*.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Sorties et modeles
+mcp-output/
+*.safetensors
+*.mp4
+*.log
+.DS_Store

@@ -1,0 +1,348 @@
+#!/bin/bash
+# Dream-Studio : installe ComfyUI, LTX-2.5 (videos), Krea 2 (images) et le serveur MCP
+# sur un pod RunPod (template PyTorch recent).
+# Usage : bash install-runpod.sh install    puis la commande "dream" pour tout piloter (dream help).
+# Tout va sur le disque local du pod, rien sur le volume.
+# Relancer le script reprend la ou il s'etait arrete.
+#
+# AVANT DE LANCER :
+#   1. Va sur https://huggingface.co/Lightricks/LTX-2.5 et accepte la licence ("Agree and Access")
+#   2. Cree un token (lecture) sur https://huggingface.co/settings/tokens
+#   3. export HF_TOKEN=hf_xxx
+#   4. Dans RunPod, "Edit Pod" > "Expose HTTP Ports" : ajoute 8189 (et 7860 si tu ouvres ComfyUI)
+#
+# Pour les images Nano Banana (Vertex AI) :
+#   depose le fichier JSON du compte de service dans /root (ex. /root/vertex-key.json)
+#   ou fais : export GOOGLE_APPLICATION_CREDENTIALS=/chemin/du/fichier.json
+
+BASE=${LTX_BASE:-/root}
+SOI=$(readlink -f "$0")
+COMFY=$BASE/ComfyUI
+MODELS=$COMFY/models
+MCP_DIR=$BASE/ltx-mcp
+ENVF=$BASE/dream-studio.env
+LOG=$BASE/dream-studio-install.log
+CLOG=$BASE/comfyui.log
+MLOG=$BASE/mcp.log
+PORT=7860
+MCP_PORT=8189
+export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore
+export PIP_DISABLE_PIP_VERSION_CHECK=1 DEBIAN_FRONTEND=noninteractive
+
+V=$'\e[32m'; J=$'\e[33m'; R=$'\e[31m'; B=$'\e[1m'; N=$'\e[0m'
+ok()     { echo "  ${V}OK${N}  $*"; }
+info()   { echo "  ..  $*"; }
+alerte() { echo "  ${J}ATTENTION${N}  $*"; }
+etape()  { echo; echo "${B}[$1/7] $2${N}   ($(date +%H:%M:%S))"; }
+echec()  { echo; echo "${R}ECHEC : $*${N}"; echo "Detail : $LOG.detail"; echo "Pour reprendre : dream install"; echo "@@FIN@@"; exit 1; }
+
+# ---------- Reglages gardes entre deux lancements ($BASE/dream-studio.env, lisible par root seul) ----------
+# Les variables deja exportees dans le terminal gagnent sur le fichier.
+garder() {  # garder NOM valeur : ecrit ou remplace une ligne du fichier
+  touch "$ENVF"; chmod 600 "$ENVF"
+  grep -v "^$1=" "$ENVF" > "$ENVF.tmp" 2>/dev/null
+  printf '%s=%q\n' "$1" "$2" >> "$ENVF.tmp"
+  mv "$ENVF.tmp" "$ENVF"; chmod 600 "$ENVF"
+}
+charger_env() {
+  local k v cle
+  if [ -f "$ENVF" ]; then
+    while IFS='=' read -r k v; do
+      case $k in LTX_KREA|MCP_SECRET|COMFY_LISTEN|GOOGLE_CLOUD_PROJECT|GOOGLE_CLOUD_LOCATION|GOOGLE_APPLICATION_CREDENTIALS|GEMINI_MODEL) ;; *) continue ;; esac
+      [ -n "${!k}" ] || eval "$k=$v"
+    done < "$ENVF"
+  fi
+  if [ -z "$MCP_SECRET" ]; then
+    MCP_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    garder MCP_SECRET "$MCP_SECRET"
+  fi
+  COMFY_LISTEN=${COMFY_LISTEN:-127.0.0.1}
+  LTX_KREA=${LTX_KREA:-1}
+  GOOGLE_CLOUD_LOCATION=${GOOGLE_CLOUD_LOCATION:-global}
+  if [ -z "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
+    cle=$(ls "$BASE"/vertex-key*.json "$BASE"/gen-lang-client*.json 2>/dev/null | head -1)
+    [ -n "$cle" ] && GOOGLE_APPLICATION_CREDENTIALS=$cle
+  fi
+  # Sans projet indique, on prend celui qui est ecrit dans le fichier de cle.
+  if [ -z "$GOOGLE_CLOUD_PROJECT" ] && [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
+    GOOGLE_CLOUD_PROJECT=$(sed -n 's/.*"project_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$GOOGLE_APPLICATION_CREDENTIALS" | head -1)
+  fi
+  for k in LTX_KREA GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION GOOGLE_APPLICATION_CREDENTIALS GEMINI_MODEL; do
+    [ -n "${!k}" ] && garder "$k" "${!k}"
+  done
+}
+
+vram_go() { nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | awk '{print int($1/1024)}'; }
+
+pod_id() {
+  local id=$RUNPOD_POD_ID
+  [ -n "$id" ] || id=$({ tr '\0' '\n' < /proc/1/environ; } 2>/dev/null | sed -n 's/^RUNPOD_POD_ID=//p')
+  echo "$id"
+}
+adresse() {
+  local id; id=$(pod_id)
+  if [ "$COMFY_LISTEN" != 0.0.0.0 ]; then echo "prive (http://127.0.0.1:$PORT sur le pod, 'dream ouvrir' pour le rendre public)"
+  elif [ -n "$id" ]; then echo "https://$id-$PORT.proxy.runpod.net"
+  else echo "http://localhost:$PORT"; fi
+}
+mcp_base() {
+  local id; id=$(pod_id)
+  if [ -n "$id" ]; then echo "https://$id-$MCP_PORT.proxy.runpod.net"; else echo "http://localhost:$MCP_PORT"; fi
+}
+mcp_adresse() { echo "$(mcp_base)/$MCP_SECRET/mcp"; }
+
+comfy_pid()    { pgrep -f "main.py --listen [0-9.]+ --port $PORT" | head -1; }
+comfy_repond() { curl -s -m 3 -o /dev/null "http://127.0.0.1:$PORT/api/system_stats"; }
+mcp_pid()      { pgrep -f " -u $MCP_DIR/server.py" | head -1; }
+mcp_repond()   { [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$MCP_PORT/")" != 000 ]; }
+
+# ---------- Modeles : dossier | nom final | lien Hugging Face | requis ou option ----------
+# Listes verifiees le 2027-01-01 sur les pages publiques de Hugging Face.
+# Profil choisi selon la carte (ou force avec : export LTX_PROFIL=24go ou 48go) :
+#   24go : encodeur de texte compresse (int8), environ 46 Go sur disque
+#   48go : encodeur de texte en pleine precision (bf16), environ 62 Go sur disque
+# Le transformer reste en int8 dans les deux cas (la pleine precision pese 42 Go).
+profil() {
+  case $LTX_PROFIL in 24go|48go) echo "$LTX_PROFIL"; return ;; esac
+  if [ "$(vram_go)" -ge 40 ] 2>/dev/null; then echo 48go; else echo 24go; fi
+}
+clip_nom() {
+  if [ "$(profil)" = 48go ]; then echo gemma4-12b-with-proj-ltx-2.5-bf16.safetensors
+  else echo gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors; fi
+}
+liste_modeles() {
+  local L=Lightricks/LTX-2.5/resolve/main e
+  if [ "$(profil)" = 48go ]; then e=gemma4_e2b_it_bf16.safetensors; else e=gemma4_e2b_it_int8_convrot.safetensors; fi
+  cat <<LISTE
+diffusion_models|ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors|$L/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors|requis
+text_encoders|$(clip_nom)|$L/text_encoders/$(clip_nom)|requis
+vae|ltx-2.5-video-vae-bf16.safetensors|$L/vae/ltx-2.5-video-vae-bf16.safetensors|requis
+vae|ltx-2.5-audio-vae-bf16.safetensors|$L/vae/ltx-2.5-audio-vae-bf16.safetensors|requis
+latent_upscale_models|ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors|$L/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors|requis
+text_encoders|$e|Comfy-Org/gemma-4/resolve/main/text_encoders/$e|option
+latent_upscale_models|ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors|$L/latent_upscale_models/ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors|option
+model_patches|ltx-2.5-duration-head-bf16.safetensors|$L/model_patches/ltx-2.5-duration-head-bf16.safetensors|option
+loras|ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors|Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler/resolve/main/ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors|option
+LISTE
+  # Images realistes Krea 2 Turbo, installees par defaut. Pour s'en passer : export LTX_KREA=0 avant "dream install".
+  if [ "$LTX_KREA" = 1 ]; then cat <<'LISTE'
+diffusion_models|krea2_turbo_fp8_scaled.safetensors|Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_fp8_scaled.safetensors|option
+text_encoders|qwen3vl_4b_fp8_scaled.safetensors|Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors|option
+vae|qwen_image_vae.safetensors|Comfy-Org/Krea-2/resolve/main/vae/qwen_image_vae.safetensors|option
+LISTE
+  fi
+}
+
+sur_disque() { local k; k=$(du -k "$1" 2>/dev/null | cut -f1); echo $(( ${k:-0} * 1024 )); }
+complet()    { [ -s "$1" ] && [ ! -e "$1.aria2" ]; }
+go()         { awk -v o="$1" 'BEGIN{ if (o>=1e9) printf "%.1f Go", o/1e9; else printf "%.0f Mo", o/1e6 }'; }
+
+# Suit les redirections de Hugging Face. Le token n'est envoye qu'a huggingface.co.
+lien_direct() {
+  local u="https://huggingface.co/$1" s i
+  for i in 1 2 3 4 5; do
+    case $u in https://huggingface.co/*) ;; *) break ;; esac
+    s=$(curl -s -m 30 -r 0-0 -o /dev/null -H "Authorization: Bearer $HF_TOKEN" -w '%{redirect_url}' "$u")
+    [ -n "$s" ] || break
+    u=$s
+  done
+  echo "$u"
+}
+
+# Verifie le token et l'acces au depot "gated" avant de telecharger 45 Go.
+verifier_acces_hf() {
+  local c
+  c=$(curl -s -m 30 -r 0-0 -o /dev/null -H "Authorization: Bearer $HF_TOKEN" -w '%{http_code}' \
+    "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-audio-vae-bf16.safetensors")
+  case $c in
+    200|206|301|302|303|307|308) ok "Acces Hugging Face a LTX-2.5 confirme" ;;
+    401) echec "HF_TOKEN refuse par Hugging Face (token invalide ou expire)" ;;
+    403) echec "licence LTX-2.5 pas encore acceptee : ouvre https://huggingface.co/Lightricks/LTX-2.5 et clique 'Agree and Access' (un token 'fine-grained' doit aussi autoriser les depots gated)" ;;
+    *)   alerte "Hugging Face a repondu $c, je tente quand meme les telechargements" ;;
+  esac
+}
+
+telecharger() {
+  local f=$1 l=$2 p=$3 nom essai pid fait avant vit u hdr
+  nom=$(basename "$f")
+  if complet "$f"; then ok "$p $nom (deja la)"; return 0; fi
+  mkdir -p "$(dirname "$f")"
+  for essai in 1 2 3 4 5; do
+    [ -e "$f" ] && [ ! -e "$f.aria2" ] && rm -f "$f"
+    u=$(lien_direct "$l")
+    hdr=()
+    case $u in https://huggingface.co/*) hdr=(--header="Authorization: Bearer $HF_TOKEN") ;; esac
+    aria2c -q -c -x 16 -s 16 -k 8M --file-allocation=none --auto-file-renaming=false \
+      --allow-overwrite=true --max-tries=3 --retry-wait=3 --connect-timeout=20 --timeout=60 \
+      "${hdr[@]}" \
+      -d "$(dirname "$f")" -o "$nom" "$u" >> "$LOG.detail" 2>&1 &
+    pid=$!
+    avant=$(sur_disque "$f")
+    while kill -0 $pid 2>/dev/null; do
+      sleep 2
+      fait=$(sur_disque "$f")
+      vit=$(( (fait - avant) / 2 )); [ $vit -lt 0 ] && vit=0; avant=$fait
+      printf '\r\e[K  %s %s  %s  (%s/s)' "$p" "$nom" "$(go $fait)" "$(go $vit)"
+    done
+    wait $pid
+    printf '\r\e[K'
+    if complet "$f"; then ok "$p $nom ($(go "$(sur_disque "$f")"))"; return 0; fi
+    alerte "$nom : coupure, nouvel essai $essai/5"
+    sleep 5
+  done
+  return 1
+}
+
+avec_attente() {
+  local texte=$1 pid s=0; shift
+  "$@" >> "$LOG.detail" 2>&1 &
+  pid=$!
+  while kill -0 $pid 2>/dev/null; do
+    printf '\r\e[K  ..  %s  %d min %02d s' "$texte" $((s / 60)) $((s % 60)); sleep 1; s=$((s + 1))
+  done
+  printf '\r\e[K'
+  wait $pid
+}
+
+demarrer() {
+  if [ -n "$(comfy_pid)" ]; then
+    ok "ComfyUI tourne deja"
+  else
+    cd "$COMFY" || return 1
+    # shellcheck disable=SC2086
+    setsid nohup python3 -u main.py --listen "$COMFY_LISTEN" --port $PORT $LTX_COMFY_ARGS > "$CLOG" 2>&1 < /dev/null &
+  fi
+  local s=0
+  until comfy_repond; do
+    sleep 2; s=$((s + 2))
+    if [ -z "$(comfy_pid)" ] || [ $s -ge 300 ]; then
+      printf '\r\e[K'; tail -n 15 "$CLOG"; return 1
+    fi
+    printf '\r\e[K  ..  ComfyUI demarre  %d s' $s
+  done
+  printf '\r\e[K'
+}
+
+arreter_comfy() {
+  local p; p=$(comfy_pid)
+  [ -n "$p" ] || return 1
+  kill "$p"; local s=0
+  while kill -0 "$p" 2>/dev/null && [ $s -lt 20 ]; do sleep 1; s=$((s + 1)); done
+  return 0
+}
+
+demarrer_mcp() {
+  if [ -n "$(mcp_pid)" ]; then
+    ok "MCP tourne deja"
+    return 0
+  fi
+  if [ ! -f "$MCP_DIR/server.py" ]; then
+    alerte "MCP non installe (server.py manquant)"
+    return 1
+  fi
+  [ -n "$GOOGLE_APPLICATION_CREDENTIALS" ] && [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ] \
+    || alerte "Cle Google absente : les videos marcheront, pas les images Nano Banana"
+  cd "$MCP_DIR" || return 1
+  # GEMINI_MODEL n'est transmis que si tu l'as choisi : sinon le serveur garde sa propre liste.
+  local e=(COMFYUI_URL="http://127.0.0.1:$PORT" MCP_PUBLIC_URL="$(mcp_base)" MCP_PATH="$MCP_SECRET" MCP_SECRET="$MCP_SECRET"
+    MCP_PORT=$MCP_PORT MCP_OUTPUT_DIR="$BASE/mcp-output" LTX_WORKFLOWS_DIR="$MCP_DIR/workflows" LTX_CLIP="$(clip_nom)" LTX_TEXT_ENCODER="$(clip_nom)"
+    GOOGLE_CLOUD_PROJECT="$GOOGLE_CLOUD_PROJECT" GOOGLE_CLOUD_LOCATION="$GOOGLE_CLOUD_LOCATION")
+  [ -n "$GOOGLE_APPLICATION_CREDENTIALS" ] && e+=(GOOGLE_APPLICATION_CREDENTIALS="$GOOGLE_APPLICATION_CREDENTIALS")
+  [ -n "$GEMINI_MODEL" ] && e+=(GEMINI_MODEL="$GEMINI_MODEL")
+  setsid nohup env "${e[@]}" python3 -u "$MCP_DIR/server.py" > "$MLOG" 2>&1 < /dev/null &
+  local s=0
+  until mcp_repond || [ $s -ge 30 ]; do
+    sleep 1; s=$((s + 1))
+    printf '\r\e[K  ..  MCP demarre  %d s' $s
+  done
+  printf '\r\e[K'
+  if mcp_repond && [ -n "$(mcp_pid)" ]; then return 0; else tail -n 10 "$MLOG"; return 1; fi
+}
+
+# ---------- Installation complete ----------
+installation() {
+  local debut=$SECONDS libre n=0 nb dossier nom lien besoin v
+  : > "$LOG.detail"
+  echo "${B}Installation LTX-2.5 + ComfyUI + MCP${N}"
+
+  etape 1 "Verification de la machine"
+  command -v nvidia-smi > /dev/null || echec "aucune carte Nvidia sur ce pod"
+  v=$(vram_go)
+  ok "Carte : $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1), $v Go"
+  [ "${v:-0}" -ge 23 ] || alerte "moins de 24 Go de VRAM : LTX-2.5 risque de manquer de memoire (48 Go conseilles)"
+  python3 -c 'import sys; assert sys.version_info >= (3, 10)' 2>> "$LOG.detail" \
+    || echec "Python trop ancien ($(python3 -V 2>&1)) : ComfyUI demande Python 3.10 ou plus, 3.12 conseille"
+  python3 -c 'import torch; assert torch.cuda.is_available(); torch.ones(8, device="cuda").sum().item()' >> "$LOG.detail" 2>&1 \
+    || echec "PyTorch ne voit pas la carte. Prends un template RunPod PyTorch."
+  python3 -c 'import torch; v = torch.__version__.split("+")[0].split("."); assert (int(v[0]), int(v[1])) >= (2, 7)' 2>> "$LOG.detail" \
+    || echec "PyTorch $(python3 -c 'import torch; print(torch.__version__)') est trop ancien : ComfyUI demande 2.7 au minimum. Prends un template RunPod PyTorch plus recent."
+  ok "PyTorch $(python3 -c 'import torch; print(torch.__version__)') utilise bien la carte"
+  python3 -c 'import torch; assert int((torch.version.cuda or "0").split(".")[0]) >= 13' 2>> "$LOG.detail" \
+    || alerte "PyTorch est compile pour CUDA $(python3 -c 'import torch; print(torch.version.cuda)') : ComfyUI recommande CUDA 13 (cu130) ou plus. En cas d'erreur au demarrage, prends un template plus recent."
+  if [ -z "$HF_TOKEN" ]; then
+    alerte "HF_TOKEN absent : les modeles LTX-2.5 sont 'gated'"
+    alerte "Fais : export HF_TOKEN=hf_xxx   puis relance dream install"
+    echec "HF_TOKEN requis pour telecharger les modeles LTX-2.5"
+  fi
+  ok "HF_TOKEN present"
+  libre=$(df -B1 --output=avail "$BASE" | tail -1)
+  if [ ! -s "$MODELS/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors" ]; then
+    if [ "$(profil)" = 48go ]; then besoin=90; else besoin=70; fi
+    [ "$LTX_KREA" = 1 ] && besoin=$((besoin + 20))
+    [ "$libre" -gt $((besoin * 1000000000)) ] || echec "disque trop petit : $(go "$libre") libres, il faut au moins $besoin Go (profil $(profil))"
+  fi
+  ok "$(go "$libre") libres sur $BASE, profil de modeles : $(profil)"
+
+  etape 2 "Outils systeme"
+  if command -v aria2c > /dev/null && command -v ffmpeg > /dev/null && command -v git > /dev/null && command -v curl > /dev/null && ldconfig -p | grep -q libGL.so.1; then
+    ok "Deja installes"
+  else
+    avec_attente "Mise a jour de la liste" apt-get update || echec "apt-get update"
+    avec_attente "Installation" apt-get install -y aria2 ffmpeg git curl procps libgl1 libglib2.0-0 || echec "installation des outils"
+    ok "aria2, ffmpeg, git"
+  fi
+  verifier_acces_hf
+
+  etape 3 "ComfyUI et extension LTXVideo"
+  if [ -d "$COMFY/.git" ]; then
+    ok "ComfyUI (deja la)"
+  else
+    rm -rf "$COMFY"
+    avec_attente "Clonage de ComfyUI" env GIT_TERMINAL_PROMPT=0 git clone --depth 1 https://github.com/Comfy-Org/ComfyUI.git "$COMFY" || echec "clonage ComfyUI"
+    ok "ComfyUI clone"
+  fi
+  local ext=$COMFY/custom_nodes
+  if [ -d "$ext/ComfyUI-LTXVideo/.git" ]; then
+    ok "ComfyUI-LTXVideo (deja la)"
+  else
+    rm -rf "$ext/ComfyUI-LTXVideo"
+    avec_attente "Clonage de ComfyUI-LTXVideo" env GIT_TERMINAL_PROMPT=0 git clone --depth 1 https://github.com/Lightricks/ComfyUI-LTXVideo.git "$ext/ComfyUI-LTXVideo" || echec "clonage ComfyUI-LTXVideo"
+    ok "ComfyUI-LTXVideo clone"
+  fi
+
+  etape 4 "Bibliotheques Python"
+  python3 -m pip freeze 2>/dev/null | grep -E '^(torch|torchvision|torchaudio)==' > "$BASE/dream-studio-contraintes.txt"
+  avec_attente "Installation ComfyUI requirements" python3 -m pip install -c "$BASE/dream-studio-contraintes.txt" -r "$COMFY/requirements.txt" || echec "installation Python ComfyUI"
+  if [ -f "$ext/ComfyUI-LTXVideo/requirements.txt" ]; then
+    avec_attente "Installation LTXVideo requirements" python3 -m pip install -c "$BASE/dream-studio-contraintes.txt" -r "$ext/ComfyUI-LTXVideo/requirements.txt" || alerte "requirements LTXVideo partiellement installes (les videos du MCP n'en dependent pas)"
+  fi
+  # Versions du SDK mcp avec lesquelles le serveur a ete teste : 1.30 et 2.x.
+  avec_attente "Installation MCP + Vertex AI" python3 -m pip install -c "$BASE/dream-studio-contraintes.txt" "mcp>=1.30,<3" "httpx>=0.27" "google-genai>=1.40" pillow uvicorn starlette || alerte "MCP/Vertex partiellement installe"
+  ok "Bibliotheques installees"
+
+  etape 5 "Modeles LTX-2.5"
+  nb=$(liste_modeles | wc -l)
+  while IFS='|' read -r dossier nom lien besoin; do
+    n=$((n + 1))
+    if ! telecharger "$MODELS/$dossier/$nom" "$lien" "$n/$nb"; then
+      [ "$besoin" = requis ] && echec "telechargement de $nom"
+      alerte "$nom non telecharge : le mode qualite 'production' ne marchera pas, le mode standard oui. Si c'est le LoRA : accepte aussi la licence sur https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler"
+    fi
+  done < <(liste_modeles)
+
+  etape 6 "MCP Server"
+  mkdir -p "$MCP_DIR/workflows"
+@@WORKFLOWS@@
+  # Les workflows citent un encodeur de texte precis : on met celui du profil installe.
+  sed -i "s/gemma4-12b-with-proj-ltx-2\.5-[a-z0-9-]*\.safetensors/$(clip_nom)/g" "$MCP_DIR"/workflows/*.json 2>/dev/null
+  cat > "$MCP_DIR/server.py" <<'MCPPY'
