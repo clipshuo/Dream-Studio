@@ -114,18 +114,23 @@ Attends-toi donc à des corrections au premier vrai lancement.
 
 ## 📜 Licences
 
-**Le code de ce dépôt n'a pas encore de licence.** Tant qu'il n'y en a pas, tous les droits sont réservés.
+**Le code de ce dépôt est sous licence [Apache 2.0](LICENSE).** Tu peux l'utiliser, le modifier et le redistribuer,
+y compris en entreprise, en gardant les mentions de [NOTICE](NOTICE).
 
-Les modèles et outils utilisés ne sont pas fournis ici et gardent chacun leur licence, à respecter :
+Cette licence ne couvre que le code du dépôt. Les modèles et outils ne sont pas fournis ici : ils sont téléchargés
+à l'installation et **chaque utilisateur doit accepter et respecter leur propre licence**.
 
-| Élément | Condition à connaître |
-|---|---|
-| LTX-2.5 (Lightricks) | Accès protégé sur Hugging Face, licence à accepter sur la page du modèle avant de télécharger. |
-| Krea 2 Turbo | Usage commercial gratuit sous 1 M$ de revenus par an. Au-delà, voir la licence du modèle. |
-| Nano Banana (Google) | Service payant, conditions de Google Cloud. |
-| ComfyUI | GPL-3.0. |
+| Élément | Licence | À retenir |
+|---|---|---|
+| LTX-2.5 (Lightricks) | LTX-2.x Community License | Usage commercial gratuit sous 10 M$ de revenus par an. Interdit de concurrencer les offres de Lightricks. Les vidéos doivent être signalées comme générées par IA. |
+| Krea 2 Turbo | Krea Community License | Usage commercial gratuit sous 1 M$ de revenus sur 12 mois glissants. Un filtre de contenu est exigé : **le script n'en installe pas encore**. |
+| Gemma 4 (encodeur de texte) | Apache 2.0 | Libre. |
+| Nano Banana (Google Vertex AI) | Conditions de Google Cloud | Service payant. |
+| ComfyUI | GPL-3.0 | Installé à part, non copié dans ce dépôt. |
+| Templates de workflows Comfy Org | MIT | Nos workflows en sont dérivés, voir [NOTICE](NOTICE). |
 
-Vérifie toujours le texte de la licence sur la page officielle du modèle : il peut changer.
+Ces points ont été lus dans les textes des licences le 1er janvier 2027. Ce n'est pas un avis juridique, et les
+licences peuvent changer : vérifie toujours la page officielle de chaque modèle.
 
 ## 🤝 Contribuer
 
