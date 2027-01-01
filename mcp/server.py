@@ -541,8 +541,8 @@ async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5,
                 n = segs[i][1] - b
                 cut_part(i, b, segs[i][1], f"a{i}")
                 cut_part(i + 1, b, segs[i][1], f"b{i}")
-                w = f"(N+1)/{n + 1}"
-                fc.append(f"[a{i}][b{i}]blend=all_expr='A*(1-{w})+B*{w}'[m{i}]")
+                poids = f"(N+1)/{n + 1}"
+                fc.append(f"[a{i}][b{i}]blend=all_expr='A*(1-{poids})+B*{poids}'[m{i}]")
                 bits.append(f"[m{i}]")
         fc.append("".join(bits) + f"concat=n={len(bits)}:v=1:a=0[out]")
         cmd += ["-i", str(src), "-filter_complex", ";".join(fc), "-map", "[out]", "-map", f"{len(parts)}:a?",
