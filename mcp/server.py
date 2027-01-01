@@ -826,8 +826,18 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
    Chaque plan : {"title", "image_prompt", "motion_prompt", "seconds", "characters": ["Lena"]}
    - image_prompt (anglais) : la PREMIERE image du plan. Sujet, action figee, decor, cadrage
      (wide shot, close-up, low angle...), lumiere. Nomme les personnages par leur nom exact.
-   - motion_prompt (anglais) : ce qui BOUGE pendant le plan. Mouvement du sujet, mouvement de camera
-     (slow push-in, pan left, handheld, static). Une seule action simple par plan.
+     Phrases naturelles et detaillees, le plus important d'abord, tout en positif (pas de "no ...").
+     Si le visage compte, cadre serre : un petit visage se deforme a l'animation.
+   - motion_prompt (anglais) : ce qui BOUGE pendant le plan, en un paragraphe au present (4 a 8 phrases) :
+     mouvement du sujet, camera, son. Une seule action simple par plan.
+     * Ne redecris ni le visage, ni les cheveux, ni la tenue : l'image les montre deja.
+     * Ne nomme RIEN qui soit hors de l'image (personne, objet, lampe) : LTX le fait souvent entrer dans le
+       cadre. Pour un regard, donne une direction ("she looks to the left").
+     * Montre une emotion par un geste ou un regard, pas par un mot comme "sad".
+     * Camera : "static camera, locked on a tripod" est le choix sur. Un "slow push-in" zoome souvent trop.
+     * Un personnage assis ou presque immobile garde mieux son visage que s'il marche vers la camera.
+     * Pas de texte a lire dans l'image : il se deforme. Ajoute-le au montage.
+     * Plan sans image de depart (texte seul) : la, decris toute la scene, apparence comprise.
      LTX-2.5 genere aussi le SON du clip : decris l'ambiance, les bruitages, et les repliques entre
      guillemets avec la langue et le ton (ex. she says in French, softly: "On y va.").
    - seconds : 2 a __MAX__ s. Un plan court (3 a 5 s) est plus net qu'un plan long.
@@ -1018,7 +1028,8 @@ IDEA OR SCRIPT: {script or p.get('idea') or p['title']}
 CHARACTERS (use these exact names): {chars}
 Return ONLY a JSON array. Each item: {{"title": short French title, "image_prompt": English description of the
 first frame (subject, frozen action, setting, framing, lighting), "motion_prompt": English description of what
-moves (subject motion, camera motion, ambient sound), one simple action, "seconds": number between 2 and {MAX_SECONDS:g},
+moves (subject motion, camera motion, ambient sound), one simple action, one present-tense paragraph; never
+re-describe faces, hair or clothes, never name anyone or anything outside the frame, prefer a static camera, "seconds": number between 2 and {MAX_SECONDS:g},
 "characters": [names present]}}. Tell a story with a setup, an obstacle and a resolution. Vary the framings."""
     raw = await gen_text(prompt, as_json=True)
     m = re.search(r"\[.*\]", raw, re.S)
