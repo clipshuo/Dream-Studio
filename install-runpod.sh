@@ -4566,6 +4566,7 @@ Image : elle decide de la qualite de la video. Une image floue ou granuleuse don
 Animation : ecris les temps dans l'ordre, relies par "then".
 - Portrait : camera, puis micro-expression, puis geste. Si le sujet bouge, precise qu'il reste sur place et
   que son visage reste grand et centre jusqu'a la fin. "The camera follows her" l'a fait sortir du cadre.
+  Pour une tete qui tourne, ecris "slightly" et "both eyes stay visible" : sans limite, le plan peut finir sur la nuque.
 - Paysage : nomme ce qui bouge dans l'image (vent, feuilles, brume, eau), avec des verbes doux. Des mots forts
   comme "flames flicker and dance" font exploser la lumiere : prefere "the lantern light stays soft and steady".
 
@@ -4576,8 +4577,8 @@ rim light from behind. Night street far behind her, melted into large round boke
 natural skin texture, teal and amber color grade, clean low-noise image, crisp texture, sharp focus on the eyes."
 Exemple 1, animation (5 s) :
 "The camera makes a fast, smooth snap zoom straight into her face and stops in a tight close-up. Then her brows
-tighten slightly and her lips part with a small breath. Then she slowly turns her head to the left while standing
-in the same spot. Her face stays large and centered in the frame until the end. Sound: quiet night street, a soft
+tighten slightly and her lips part with a small breath. Then she turns her head slightly to the left and holds
+there, standing in the same spot. Both eyes stay visible and her face stays large and centered until the end. Sound: quiet night street, a soft
 breath, light wind."
 Exemple 2, image de paysage (16:9) :
 "Wide shot of a wooden temple beside a still pond at dawn, a red maple in the left foreground, low mist over the
