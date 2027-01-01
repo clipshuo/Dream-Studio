@@ -52,7 +52,7 @@ charger_env() {
   local k v cle
   if [ -f "$ENVF" ]; then
     while IFS='=' read -r k v; do
-      case $k in LTX_KREA|MCP_SECRET|COMFY_LISTEN|GOOGLE_CLOUD_PROJECT|GOOGLE_CLOUD_LOCATION|GOOGLE_APPLICATION_CREDENTIALS|GEMINI_MODEL) ;; *) continue ;; esac
+      case $k in LTX_KREA|LTX_UPSCALE|MCP_SECRET|COMFY_LISTEN|GOOGLE_CLOUD_PROJECT|GOOGLE_CLOUD_LOCATION|GOOGLE_APPLICATION_CREDENTIALS|GEMINI_MODEL) ;; *) continue ;; esac
       [ -n "${!k}" ] || eval "$k=$v"
     done < "$ENVF"
   fi
@@ -62,6 +62,7 @@ charger_env() {
   fi
   COMFY_LISTEN=${COMFY_LISTEN:-127.0.0.1}
   LTX_KREA=${LTX_KREA:-1}
+  LTX_UPSCALE=${LTX_UPSCALE:-1}
   GOOGLE_CLOUD_LOCATION=${GOOGLE_CLOUD_LOCATION:-global}
   if [ -z "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
     cle=$(ls "$BASE"/vertex-key*.json "$BASE"/gen-lang-client*.json 2>/dev/null | head -1)
@@ -71,7 +72,7 @@ charger_env() {
   if [ -z "$GOOGLE_CLOUD_PROJECT" ] && [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
     GOOGLE_CLOUD_PROJECT=$(sed -n 's/.*"project_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$GOOGLE_APPLICATION_CREDENTIALS" | head -1)
   fi
-  for k in LTX_KREA GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION GOOGLE_APPLICATION_CREDENTIALS GEMINI_MODEL; do
+  for k in LTX_KREA LTX_UPSCALE GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION GOOGLE_APPLICATION_CREDENTIALS GEMINI_MODEL; do
     [ -n "${!k}" ] && garder "$k" "${!k}"
   done
 }
@@ -98,6 +99,15 @@ mcp_adresse() { echo "$(mcp_base)/$MCP_SECRET/mcp"; }
 comfy_pid()    { pgrep -f "main.py --listen [0-9.]+ --port $PORT" | head -1; }
 comfy_repond() { curl -s -m 3 -o /dev/null "http://127.0.0.1:$PORT/api/system_stats"; }
 mcp_pid()      { pgrep -f " -u $MCP_DIR/server.py" | head -1; }
+# Arrete le MCP et attend qu'il soit vraiment ferme : une connexion ouverte peut le retenir plusieurs secondes.
+arreter_mcp()  {
+  local p s=0; p=$(mcp_pid); [ -n "$p" ] || return 1
+  kill "$p" 2>/dev/null
+  while kill -0 "$p" 2>/dev/null; do
+    sleep 1; s=$((s + 1)); [ $s -eq 8 ] && kill -9 "$p" 2>/dev/null; [ $s -ge 12 ] && break
+  done
+  return 0
+}
 mcp_repond()   { [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$MCP_PORT/")" != 000 ]; }
 
 # ---------- Modeles : dossier | nom final | lien Hugging Face | requis ou option ----------
@@ -128,6 +138,12 @@ latent_upscale_models|ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors|$
 model_patches|ltx-2.5-duration-head-bf16.safetensors|$L/model_patches/ltx-2.5-duration-head-bf16.safetensors|option
 loras|ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors|Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler/resolve/main/ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors|option
 LISTE
+  # Finition : upscaler video SeedVR2 7B (Apache 2.0, noeuds du coeur de ComfyUI). Pour s'en passer : export LTX_UPSCALE=0.
+  if [ "$LTX_UPSCALE" = 1 ]; then cat <<'LISTE'
+diffusion_models|seedvr2_7b_fp16.safetensors|Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_fp16.safetensors|option
+vae|seedvr2_ema_vae_fp16.safetensors|Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors|option
+LISTE
+  fi
   # Images realistes Krea 2 Turbo, installees par defaut. Pour s'en passer : export LTX_KREA=0 avant "dream install".
   if [ "$LTX_KREA" = 1 ]; then cat <<'LISTE'
 diffusion_models|krea2_turbo_fp8_scaled.safetensors|Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_fp8_scaled.safetensors|option
@@ -333,6 +349,7 @@ installation_debut() {
   if [ ! -s "$MODELS/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors" ]; then
     if [ "$(profil)" = 48go ]; then besoin=90; else besoin=70; fi
     [ "$LTX_KREA" = 1 ] && besoin=$((besoin + 20))
+    [ "$LTX_UPSCALE" = 1 ] && besoin=$((besoin + 18))
     [ "$libre" -gt $((besoin * 1000000000)) ] || echec "disque trop petit : $(go "$libre") libres, il faut au moins $besoin Go (profil $(profil))"
   fi
   ok "$(go "$libre") libres sur $BASE, profil de modeles : $(profil)"
@@ -378,7 +395,10 @@ installation_debut() {
     n=$((n + 1))
     if ! telecharger "$MODELS/$dossier/$nom" "$lien" "$n/$nb"; then
       [ "$besoin" = requis ] && echec "telechargement de $nom"
-      alerte "$nom non telecharge : le mode qualite 'production' ne marchera pas, le mode standard oui. Si c'est le LoRA : accepte aussi la licence sur https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler"
+      case $nom in
+        seedvr2*) alerte "$nom non telecharge : upscale_video ne marchera pas, le reste oui. Pour reessayer : dream install" ;;
+        *) alerte "$nom non telecharge : le mode qualite 'production' ne marchera pas, le mode standard oui. Si c'est le LoRA : accepte aussi la licence sur https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler" ;;
+      esac
     fi
   done < <(liste_modeles)
 

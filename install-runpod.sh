@@ -52,7 +52,7 @@ charger_env() {
   local k v cle
   if [ -f "$ENVF" ]; then
     while IFS='=' read -r k v; do
-      case $k in LTX_KREA|MCP_SECRET|COMFY_LISTEN|GOOGLE_CLOUD_PROJECT|GOOGLE_CLOUD_LOCATION|GOOGLE_APPLICATION_CREDENTIALS|GEMINI_MODEL) ;; *) continue ;; esac
+      case $k in LTX_KREA|LTX_UPSCALE|MCP_SECRET|COMFY_LISTEN|GOOGLE_CLOUD_PROJECT|GOOGLE_CLOUD_LOCATION|GOOGLE_APPLICATION_CREDENTIALS|GEMINI_MODEL) ;; *) continue ;; esac
       [ -n "${!k}" ] || eval "$k=$v"
     done < "$ENVF"
   fi
@@ -62,6 +62,7 @@ charger_env() {
   fi
   COMFY_LISTEN=${COMFY_LISTEN:-127.0.0.1}
   LTX_KREA=${LTX_KREA:-1}
+  LTX_UPSCALE=${LTX_UPSCALE:-1}
   GOOGLE_CLOUD_LOCATION=${GOOGLE_CLOUD_LOCATION:-global}
   if [ -z "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
     cle=$(ls "$BASE"/vertex-key*.json "$BASE"/gen-lang-client*.json 2>/dev/null | head -1)
@@ -71,7 +72,7 @@ charger_env() {
   if [ -z "$GOOGLE_CLOUD_PROJECT" ] && [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
     GOOGLE_CLOUD_PROJECT=$(sed -n 's/.*"project_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$GOOGLE_APPLICATION_CREDENTIALS" | head -1)
   fi
-  for k in LTX_KREA GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION GOOGLE_APPLICATION_CREDENTIALS GEMINI_MODEL; do
+  for k in LTX_KREA LTX_UPSCALE GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION GOOGLE_APPLICATION_CREDENTIALS GEMINI_MODEL; do
     [ -n "${!k}" ] && garder "$k" "${!k}"
   done
 }
@@ -98,6 +99,15 @@ mcp_adresse() { echo "$(mcp_base)/$MCP_SECRET/mcp"; }
 comfy_pid()    { pgrep -f "main.py --listen [0-9.]+ --port $PORT" | head -1; }
 comfy_repond() { curl -s -m 3 -o /dev/null "http://127.0.0.1:$PORT/api/system_stats"; }
 mcp_pid()      { pgrep -f " -u $MCP_DIR/server.py" | head -1; }
+# Arrete le MCP et attend qu'il soit vraiment ferme : une connexion ouverte peut le retenir plusieurs secondes.
+arreter_mcp()  {
+  local p s=0; p=$(mcp_pid); [ -n "$p" ] || return 1
+  kill "$p" 2>/dev/null
+  while kill -0 "$p" 2>/dev/null; do
+    sleep 1; s=$((s + 1)); [ $s -eq 8 ] && kill -9 "$p" 2>/dev/null; [ $s -ge 12 ] && break
+  done
+  return 0
+}
 mcp_repond()   { [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$MCP_PORT/")" != 000 ]; }
 
 # ---------- Modeles : dossier | nom final | lien Hugging Face | requis ou option ----------
@@ -128,6 +138,12 @@ latent_upscale_models|ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors|$
 model_patches|ltx-2.5-duration-head-bf16.safetensors|$L/model_patches/ltx-2.5-duration-head-bf16.safetensors|option
 loras|ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors|Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler/resolve/main/ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors|option
 LISTE
+  # Finition : upscaler video SeedVR2 7B (Apache 2.0, noeuds du coeur de ComfyUI). Pour s'en passer : export LTX_UPSCALE=0.
+  if [ "$LTX_UPSCALE" = 1 ]; then cat <<'LISTE'
+diffusion_models|seedvr2_7b_fp16.safetensors|Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_fp16.safetensors|option
+vae|seedvr2_ema_vae_fp16.safetensors|Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors|option
+LISTE
+  fi
   # Images realistes Krea 2 Turbo, installees par defaut. Pour s'en passer : export LTX_KREA=0 avant "dream install".
   if [ "$LTX_KREA" = 1 ]; then cat <<'LISTE'
 diffusion_models|krea2_turbo_fp8_scaled.safetensors|Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_fp8_scaled.safetensors|option
@@ -333,6 +349,7 @@ installation_debut() {
   if [ ! -s "$MODELS/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors" ]; then
     if [ "$(profil)" = 48go ]; then besoin=90; else besoin=70; fi
     [ "$LTX_KREA" = 1 ] && besoin=$((besoin + 20))
+    [ "$LTX_UPSCALE" = 1 ] && besoin=$((besoin + 18))
     [ "$libre" -gt $((besoin * 1000000000)) ] || echec "disque trop petit : $(go "$libre") libres, il faut au moins $besoin Go (profil $(profil))"
   fi
   ok "$(go "$libre") libres sur $BASE, profil de modeles : $(profil)"
@@ -378,7 +395,10 @@ installation_debut() {
     n=$((n + 1))
     if ! telecharger "$MODELS/$dossier/$nom" "$lien" "$n/$nb"; then
       [ "$besoin" = requis ] && echec "telechargement de $nom"
-      alerte "$nom non telecharge : le mode qualite 'production' ne marchera pas, le mode standard oui. Si c'est le LoRA : accepte aussi la licence sur https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler"
+      case $nom in
+        seedvr2*) alerte "$nom non telecharge : upscale_video ne marchera pas, le reste oui. Pour reessayer : dream install" ;;
+        *) alerte "$nom non telecharge : le mode qualite 'production' ne marchera pas, le mode standard oui. Si c'est le LoRA : accepte aussi la licence sur https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler" ;;
+      esac
     fi
   done < <(liste_modeles)
 
@@ -728,8 +748,8 @@ ecrire_mcp() {
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 16
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -1230,8 +1250,8 @@ WFJSON
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 8
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -2287,8 +2307,8 @@ WFJSON
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 16
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -2708,8 +2728,8 @@ WFJSON
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 8
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -3319,6 +3339,210 @@ WFJSON
   }
 }
 WFJSON
+  cat > "$MCP_DIR/workflows/upscale.json" <<'WFJSON'
+{
+  "1": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": "{{video}}"
+    }
+  },
+  "2": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "1",
+        0
+      ]
+    }
+  },
+  "3": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {
+      "input": [
+        "2",
+        0
+      ],
+      "resize_type": "scale dimensions",
+      "resize_type.width": "{{width}}",
+      "resize_type.height": "{{height}}",
+      "resize_type.crop": "center",
+      "scale_method": "lanczos"
+    }
+  },
+  "4": {
+    "class_type": "SeedVR2Preprocess",
+    "inputs": {
+      "resized_images": [
+        "3",
+        0
+      ]
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "seedvr2_ema_vae_fp16.safetensors"
+    }
+  },
+  "6": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "4",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    }
+  },
+  "7": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "seedvr2_7b_fp16.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "8": {
+    "class_type": "SeedVR2TemporalChunk",
+    "inputs": {
+      "latent": [
+        "6",
+        0
+      ],
+      "temporal_overlap": 2,
+      "chunking_mode": "auto"
+    }
+  },
+  "9": {
+    "class_type": "SeedVR2Conditioning",
+    "inputs": {
+      "model": [
+        "7",
+        0
+      ],
+      "vae_conditioning": [
+        "8",
+        0
+      ]
+    }
+  },
+  "10": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "7",
+        0
+      ],
+      "positive": [
+        "9",
+        0
+      ],
+      "negative": [
+        "9",
+        1
+      ],
+      "latent_image": [
+        "8",
+        0
+      ],
+      "seed": 42,
+      "steps": 1,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    }
+  },
+  "11": {
+    "class_type": "SeedVR2TemporalMerge",
+    "inputs": {
+      "latents": [
+        "10",
+        0
+      ],
+      "temporal_overlap": [
+        "8",
+        1
+      ]
+    }
+  },
+  "12": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "11",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    }
+  },
+  "13": {
+    "class_type": "SeedVR2PostProcessing",
+    "inputs": {
+      "images": [
+        "12",
+        0
+      ],
+      "original_resized_images": [
+        "3",
+        0
+      ],
+      "color_correction_method": "lab"
+    }
+  },
+  "14": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "16",
+        0
+      ],
+      "audio": [
+        "2",
+        1
+      ],
+      "fps": [
+        "2",
+        2
+      ],
+      "bit_depth": 8
+    }
+  },
+  "15": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "14",
+        0
+      ],
+      "filename_prefix": "{{prefix}}",
+      "format": "auto",
+      "format.codec": "auto"
+    }
+  },
+  "16": {
+    "class_type": "ImageBlend",
+    "inputs": {
+      "image1": [
+        "3",
+        0
+      ],
+      "image2": [
+        "13",
+        0
+      ],
+      "blend_factor": "{{strength}}",
+      "blend_mode": "normal"
+    }
+  }
+}
+WFJSON
   if [ "$LTX_KREA" = 1 ]; then
   cat > "$MCP_DIR/workflows/krea2_turbo_realiste_api.json" <<'WFJSON'
 {
@@ -3452,13 +3676,17 @@ VIDEO_TIMEOUT = int(os.environ.get("LTX_TIMEOUT", "1800"))
 NEGATIVE = os.environ.get("LTX_NEGATIVE", "pc game, console game, video game, cartoon, childish, ugly")
 
 # Taille finale de la video par format (multiples de 64, exiges par les workflows en deux etapes).
-# Haute qualite : LTX_DIMS='{"16:9":[1920,1088],"9:16":[1088,1920]}'
-DIMS = {"16:9": (1280, 704), "9:16": (704, 1280), "1:1": (960, 960), "4:3": (1024, 768), "3:4": (768, 1024)}
+# Full HD par defaut : a 1280x704, l'etape 1 travaille en 640x352 et les visages derivent (teste le 2027-01-01).
+DIMS = {"16:9": (1920, 1088), "9:16": (1088, 1920), "1:1": (1408, 1408), "4:3": (1664, 1280), "3:4": (1280, 1664)}
+# Qualite "brouillon" : petite taille, pour essayer un mouvement ou un cadrage.
+DIMS_BROUILLON = {"16:9": (1280, 704), "9:16": (704, 1280), "1:1": (960, 960), "4:3": (1024, 768), "3:4": (768, 1024)}
 try:
     DIMS.update({k: tuple(v) for k, v in json.loads(os.environ.get("LTX_DIMS", "{}")).items()})
 except Exception:
     pass
-# Qualite video : "standard" (t2v/i2v, deux etapes) ou "production" (t2v_dfr/i2v_dfr, plus lent, plus fin).
+# Qualite video : "brouillon" (petite taille), "standard" (Full HD, deux etapes) ou "production"
+# (Full HD, t2v_dfr/i2v_dfr, images cles de detail, plus lent).
+QUALITES = ("brouillon", "standard", "production")
 QUALITY = os.environ.get("LTX_QUALITY", "standard")
 # En production seulement : etape 3 (upscaler temporel), sortie a 2 x fps.
 TEMPORAL = os.environ.get("LTX_TEMPORAL", "0") == "1"
@@ -3751,7 +3979,9 @@ async def comfy_run(wf: dict, timeout: int = VIDEO_TIMEOUT, exts: tuple = VIDEO_
         for out in entry.get("outputs", {}).values():
             for items in out.values():
                 for it in items if isinstance(items, list) else []:
-                    if isinstance(it, dict) and str(it.get("filename", "")).lower().endswith(exts):
+                    # type "input" : apercu du fichier source (LoadVideo), pas le rendu.
+                    if (isinstance(it, dict) and it.get("type") != "input"
+                            and str(it.get("filename", "")).lower().endswith(exts)):
                         v = await c.get(f"{COMFYUI_URL}/api/view", timeout=300, params={
                             "filename": it["filename"], "subfolder": it.get("subfolder", ""),
                             "type": it.get("type", "output")})
@@ -3784,7 +4014,7 @@ async def gen_krea_bytes(prompt: str, aspect_ratio: str = "16:9", photo_style: s
     if aspect_ratio in cfg.get("formats", {}):
         w, h = cfg["formats"][aspect_ratio]
     else:
-        vw, vh = DIMS.get(aspect_ratio, DIMS["16:9"])
+        vw, vh = DIMS_BROUILLON.get(aspect_ratio, DIMS_BROUILLON["16:9"])
         w, h = round(vw * 1.5 / 16) * 16, round(vh * 1.5 / 16) * 16
     seed = int.from_bytes(os.urandom(4), "big") if seed is None or seed < 0 else int(seed)
     wf = json.loads(KREA_WORKFLOW.read_text(encoding="utf-8"))
@@ -3825,7 +4055,8 @@ def fit_image(src: Path, w: int, h: int) -> bytes:
 async def make_video(prompt: str, out: Path, aspect_ratio: str, seconds: float,
                      image: Path | None = None, seed: int | None = None, steps: int = 0,
                      quality: str = "") -> int:
-    w, h = DIMS.get(aspect_ratio, DIMS["16:9"])
+    dims = DIMS_BROUILLON if (quality or QUALITY) == "brouillon" else DIMS
+    w, h = dims.get(aspect_ratio, dims["16:9"])
     seed = int.from_bytes(os.urandom(4), "big") if seed is None or seed < 0 else int(seed)
     params = {"prompt": prompt, "negative_prompt": NEGATIVE, "width": w, "height": h,
               "frames": frames_for(seconds), "fps": FPS, "seconds": float(seconds), "seed": seed,
@@ -3845,6 +4076,107 @@ async def make_video(prompt: str, out: Path, aspect_ratio: str, seconds: float,
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(data)
     return seed
+
+
+# L'upscale garde toutes les images du clip en memoire vive, en plusieurs copies : un clip de 5 s en 1440p d'un
+# seul tenant a depasse les 62 Go d'un pod et fait tomber ComfyUI (2027-01-01). On travaille donc par morceaux.
+UPSCALE_OVERLAP = 8
+
+
+def upscale_segments(total: int, size: int) -> list:
+    """Morceaux (debut, fin) qui se recouvrent de UPSCALE_OVERLAP images ; le dernier n'est jamais minuscule."""
+    step = size - UPSCALE_OVERLAP
+    if total <= size:
+        return [(0, total)]
+    n = max(2, -(-(total - UPSCALE_OVERLAP) // step))
+    size = min(size, -(-(total + (n - 1) * UPSCALE_OVERLAP) // n))
+    starts = [round(i * (total - size) / (n - 1)) for i in range(n)]
+    return [(a, a + size) for a in starts]
+
+
+async def comfy_free() -> None:
+    """Demande a ComfyUI de liberer les modeles et le cache. Sans gravite si ca echoue."""
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            await c.post(f"{COMFYUI_URL}/api/free", json={"unload_models": True, "free_memory": True})
+        await asyncio.sleep(3)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5, job: dict | None = None) -> str:
+    """Redonne du detail et agrandit un clip avec SeedVR2 7B. target = petit cote voulu en pixels.
+    strength : part de SeedVR2 dans le melange avec l'original (1 = brut, accentue trop la peau)."""
+    info = await video_info(src)
+    sw, sh_ = (1080 if v == 1088 else v // 2 * 2 for v in (info["width"], info["height"]))  # LTX : 1088 au lieu de 1080
+    side = min(sw, sh_)
+    fps = info["fps"] or FPS
+    total = round(info["duration"] * fps)
+    if not side or total < 1:
+        raise RuntimeError(f"video illisible : {src}")
+    scale = max(1.0, target / side)
+    w, h = round(sw * scale / 2) * 2, round(sh_ * scale / 2) * 2
+    mpx = w * h / 1e6
+    segs = upscale_segments(total, max(25, min(97, int(150 / mpx))))
+    base = (job or {}).get("step", "upscale")
+    work = out.parent / f".up_{uuid.uuid4().hex[:8]}"
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        await comfy_free()
+        parts = []
+        for i, (a, b) in enumerate(segs):
+            if job is not None:
+                job["step"] = f"{base}, morceau {i + 1}/{len(segs)}"
+            cut = work / f"in_{i}.mp4"
+            rc, _, err = await sh("ffmpeg", "-y", "-v", "error", "-i", str(src), "-an", "-vf",
+                                  f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS,crop={sw}:{sh_}",
+                                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "4", "-pix_fmt", "yuv420p", str(cut))
+            if rc != 0:
+                raise RuntimeError(f"ffmpeg (decoupe) : {err[-500:]}")
+            up = f"dream_{uuid.uuid4().hex[:10]}.mp4"
+            async with httpx.AsyncClient(timeout=300) as c:
+                r = await c.post(f"{COMFYUI_URL}/api/upload/image", data={"overwrite": "true"},
+                                 files={"image": (up, cut.read_bytes(), "video/mp4")})
+                r.raise_for_status()
+                up = r.json().get("name", up)
+            part = work / f"out_{i}.mp4"
+            part.write_bytes(await comfy_run(load_workflow("upscale", {
+                "video": up, "width": w, "height": h, "strength": strength, "prefix": f"dream/up_{out.stem}"})))
+            parts.append(part)
+        # Montage a l'image pres : parties seules, et fondu d'un morceau a l'autre sur les images communes.
+        cmd, fc, bits = ["ffmpeg", "-y", "-v", "error"], [], []
+
+        def cut_part(k: int, a: int, b: int, name: str) -> None:
+            k0 = segs[k][0]
+            fc.append(f"[{k}:v]trim=start_frame={a - k0}:end_frame={b - k0},setpts=N/({fps:g}*TB),"
+                      f"fps={fps:g},format=yuv420p[{name}]")
+
+        for i, part in enumerate(parts):
+            cmd += ["-i", str(part)]
+            a = segs[i - 1][1] if i else 0
+            b = segs[i + 1][0] if i + 1 < len(segs) else segs[i][1]
+            if b > a:
+                cut_part(i, a, b, f"s{i}")
+                bits.append(f"[s{i}]")
+            if i + 1 < len(segs):
+                n = segs[i][1] - b
+                cut_part(i, b, segs[i][1], f"a{i}")
+                cut_part(i + 1, b, segs[i][1], f"b{i}")
+                poids = f"(N+1)/{n + 1}"
+                fc.append(f"[a{i}][b{i}]blend=all_expr='A*(1-{poids})+B*{poids}'[m{i}]")
+                bits.append(f"[m{i}]")
+        fc.append("".join(bits) + f"concat=n={len(bits)}:v=1:a=0[out]")
+        cmd += ["-i", str(src), "-filter_complex", ";".join(fc), "-map", "[out]", "-map", f"{len(parts)}:a?",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-c:a", "copy", "-movflags", "+faststart",
+                str(work / "final.mp4")]
+        rc, _, err = await sh(*cmd)
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg (assemblage de l'upscale) : {err[-500:]}")
+        (work / "final.mp4").replace(out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        await comfy_free()
+    return f"{info['width']}x{info['height']} vers {w}x{h}, en {len(segs)} morceau(x)"
 
 
 # ----------------------------------------------------------------- etapes de la chaine
@@ -3927,7 +4259,7 @@ async def step_videos(job: dict, pid: str, only: list, redo: bool) -> None:
             f = d / "shots" / f"{s['n']:02d}.mp4"
             s["seed"] = await make_video(s["motion_prompt"], f, p["aspect_ratio"], s["seconds"], img,
                                          None if redo else s.get("seed"), quality=p.get("quality", ""))
-            s.update(video=str(f), error=None)
+            s.update(video=str(f), video_source=None, error=None)
             p["film"] = None
         except Exception as e:  # noqa: BLE001
             s["error"] = f"video : {e}"
@@ -3965,7 +4297,12 @@ async def step_assemble(pid: str, music_path: str = "", music_volume: float = 0.
     missing = [s["n"] for s in p["shots"] if s not in clips]
     if not clips:
         raise RuntimeError("aucun plan anime a assembler")
-    w, h = DIMS.get(p["aspect_ratio"], DIMS["16:9"])
+    # Taille du film = celle du plus grand clip (un clip agrandi par upscale_video garde son gain).
+    tailles = [await video_info(s["video"]) for s in clips]
+    big = max(tailles, key=lambda t: t["width"] * t["height"])
+    w, h = big["width"] // 2 * 2, big["height"] // 2 * 2
+    if 1088 in (w, h):  # LTX exige des multiples de 64 ; le vrai Full HD fait 1080
+        w, h = (1080 if w == 1088 else w), (1080 if h == 1088 else h)
     cmd, fc, total = ["ffmpeg", "-y", "-v", "error"], [], 0.0
     out_fps = FPS * 2 if TEMPORAL and p.get("quality") == "production" else FPS
     for i, s in enumerate(clips):
@@ -4177,7 +4514,8 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
 
 1. create_project(title, idea, aspect_ratio, style, characters)
    - aspect_ratio : 16:9 (YouTube), 9:16 (TikTok, Reels, Shorts), 1:1, 4:3, 3:4.
-   - quality : "standard" pour les essais, "production" pour le rendu final (nettement plus lent).
+   - quality : "brouillon" (petite taille) pour essayer un mouvement, "standard" (Full HD) pour le rendu
+     normal, a prendre par defaut. "production" (Full HD, plus de detail) : 1,5 a 2 fois plus lent, camera moins stable.
    - style : UNE phrase en anglais appliquee a toutes les images (ex. "35mm film, warm golden light,
      shallow depth of field, photorealistic"). C'est ce qui donne l'unite visuelle.
    - characters : [{"name": "Lena", "description": "woman in her 30s, short black hair, red raincoat"}].
@@ -4190,18 +4528,20 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
      Phrases naturelles et detaillees, le plus important d'abord, tout en positif (pas de "no ...").
      Si le visage compte, cadre serre : un petit visage se deforme a l'animation.
    - motion_prompt (anglais) : ce qui BOUGE pendant le plan, en un paragraphe au present (4 a 8 phrases) :
-     mouvement du sujet, camera, son. Une seule action simple par plan.
+     mouvement du sujet, camera, son. Deux ou trois temps courts qui s'enchainent, pas plus.
      * Ne redecris ni le visage, ni les cheveux, ni la tenue : l'image les montre deja.
      * Ne nomme RIEN qui soit hors de l'image (personne, objet, lampe) : LTX le fait souvent entrer dans le
        cadre. Pour un regard, donne une direction ("she looks to the left").
      * Montre une emotion par un geste ou un regard, pas par un mot comme "sad".
-     * Camera : "static camera, locked on a tripod" est le choix sur. Un "slow push-in" zoome souvent trop.
+     * Camera : un seul mouvement, avec son point d'arrivee. "Static camera" reduit l'animation et n'est pas
+       toujours respecte : verifie le clip, relance avec un autre seed si besoin.
      * Un personnage assis ou presque immobile garde mieux son visage que s'il marche vers la camera.
      * Pas de texte a lire dans l'image : il se deforme. Ajoute-le au montage.
      * Plan sans image de depart (texte seul) : la, decris toute la scene, apparence comprise.
      LTX-2.5 genere aussi le SON du clip : decris l'ambiance, les bruitages, et les repliques entre
      guillemets avec la langue et le ton (ex. she says in French, softly: "On y va.").
    - seconds : 2 a __MAX__ s. Un plan court (3 a 5 s) est plus net qu'un plan long.
+   Lis PROMPTS QUI MARCHENT plus bas : des exemples complets a adapter.
    - Raconte une histoire : situation, obstacle, resolution. Varie les cadrages. 5 a 10 plans en general.
 3. Deux facons de produire :
    a) make_film(project_id) : tout d'un coup (images, animation, montage).
@@ -4213,7 +4553,41 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
    quelques minutes par plan selon la carte.
 5. Retouches : update_shot puis relance l'etape ; seul ce plan est refait. assemble_film peut etre relance
    a volonte (musique, volume).
-Outils rapides hors projet : generate_image, quick_video.
+6. Finition (facultative) : upscale_video(project_id) agrandit en 1440p et redonne du detail aux clips valides,
+   puis relance assemble_film.
+Outils rapides hors projet : generate_image, quick_video, upscale_video(path).
+
+PROMPTS QUI MARCHENT (conseils tires de quelques essais sur cette machine, pas des regles absolues)
+Image : elle decide de la qualite de la video. Une image floue ou granuleuse donne un clip flou ou granuleux.
+- Dans l'ordre : sujet et cadrage, pose, lumiere (source principale, puis contre-jour), arriere-plan flou,
+  optique et ouverture, etalonnage. Pour un personnage, visage grand dans le cadre.
+- Pour un rendu net, finis par : "clean low-noise image, crisp texture, sharp focus on the eyes".
+- Le photo_style film_90s ajoute du grain et adoucit : a eviter si l'on veut du net.
+Animation : ecris les temps dans l'ordre, relies par "then".
+- Portrait : camera, puis micro-expression, puis geste. Si le sujet bouge, precise qu'il reste sur place et
+  que son visage reste grand et centre jusqu'a la fin. "The camera follows her" l'a fait sortir du cadre.
+  Pour une tete qui tourne, ecris "slightly" et "both eyes stay visible" : sans limite, le plan peut finir sur la nuque.
+- Paysage : nomme ce qui bouge dans l'image (vent, feuilles, brume, eau), avec des verbes doux. Des mots forts
+  comme "flames flicker and dance" font exploser la lumiere : prefere "the lantern light stays soft and steady".
+
+Exemple 1, image de portrait (9:16) :
+"Vertical close-up portrait of a woman in her late 20s with short black hair and a dark red wool coat, her face
+fills most of the frame, looking just past the camera. Soft warm light from a shop window on the left, cool blue
+rim light from behind. Night street far behind her, melted into large round bokeh. Shot on an 85mm lens at f/1.8,
+natural skin texture, teal and amber color grade, clean low-noise image, crisp texture, sharp focus on the eyes."
+Exemple 1, animation (5 s) :
+"The camera makes a fast, smooth snap zoom straight into her face and stops in a tight close-up. Then her brows
+tighten slightly and her lips part with a small breath. Then she turns her head slightly to the left and holds
+there, standing in the same spot. Both eyes stay visible and her face stays large and centered until the end. Sound: quiet night street, a soft
+breath, light wind."
+Exemple 2, image de paysage (16:9) :
+"Wide shot of a wooden temple beside a still pond at dawn, a red maple in the left foreground, low mist over the
+water. Soft golden light from the right, cool shadows, distant hills fading into haze. Shot on a 35mm lens at f/8,
+natural colors, clean low-noise image, crisp texture, sharp focus on the temple."
+Exemple 2, animation (5 s) :
+"The camera glides slowly forward and settles before reaching the water. A light breeze moves the maple leaves,
+then a few leaves drift down. Thin mist slides across the pond and small ripples spread over the reflection. The
+light and colors stay steady. Sound: gentle wind in the leaves, soft water."
 
 CONTROLE DES RENDUS : TU DOIS TOUT REGARDER
 Tu es responsable de la qualite. Ne dis jamais qu'un rendu est bon sans l'avoir vu.
@@ -4284,7 +4658,7 @@ async def check_status() -> str:
                  f"{g.get('vram_total', 0) / 1e9:.1f} Go, file d'attente {len(q.get('queue_running', [])) + len(q.get('queue_pending', []))}")
     except Exception as e:  # noqa: BLE001
         L.append(f"ComfyUI INJOIGNABLE ({COMFYUI_URL}) : {e}")
-    for n in ("i2v", "t2v", "i2v_dfr", "t2v_dfr"):
+    for n in ("i2v", "t2v", "i2v_dfr", "t2v_dfr", "upscale"):
         f = WORKFLOWS_DIR / f"{n}.json"
         L.append(f"Workflow {n} : {'OK' if f.exists() else 'MANQUANT (' + str(f) + ')'}")
     L.append(f"Krea 2 : {'OK, ' + str(len(krea_styles().get('styles', {}))) + ' styles' if krea_ready() else 'workflow MANQUANT (' + str(KREA_WORKFLOW) + ')'}")
@@ -4316,7 +4690,8 @@ async def create_project(title: str, idea: str = "", aspect_ratio: str = "16:9",
     """Cree un projet de film. image_engine : "auto" (Krea 2 cree le visage realiste de chaque personnage et
     les plans sans personnage, Nano Banana fait les plans avec personnages en gardant le meme visage),
     "nano" (tout Nano Banana) ou "krea" (tout Krea 2, sans coherence de visage). photo_style : style photo
-    Krea 2 (voir studio_guide). quality : "standard" (rapide) ou "production" (plus fin, plus lent). characters : [{"name", "description"}] (optionnel, "image_path" pour
+    Krea 2 (voir studio_guide). quality : "brouillon" (petite taille, pour essayer), "standard" (Full HD)
+    ou "production" (Full HD, plus de detail, plus lent). characters : [{"name", "description"}] (optionnel, "image_path" pour
     fournir soi-meme l'image de reference). Rend l'identifiant du projet a passer aux autres outils."""
     if aspect_ratio not in DIMS:
         return f"Erreur : aspect_ratio doit etre parmi {list(DIMS)}"
@@ -4324,8 +4699,8 @@ async def create_project(title: str, idea: str = "", aspect_ratio: str = "16:9",
         return "Erreur : image_engine doit etre auto, nano ou krea"
     if photo_style and photo_style not in krea_styles().get("styles", {}):
         return f"Erreur : photo_style inconnu. Choix : {list(krea_styles().get('styles', {}))}"
-    if quality not in ("standard", "production"):
-        return "Erreur : quality doit etre standard ou production"
+    if quality not in QUALITES:
+        return f"Erreur : quality doit etre parmi {list(QUALITES)}"
     pid = f"{slug(title)}-{uuid.uuid4().hex[:4]}"
     chars = []
     for c in characters or []:
@@ -4385,9 +4760,14 @@ async def draft_storyboard(project_id: str, script: str = "", num_shots: int = 6
 IDEA OR SCRIPT: {script or p.get('idea') or p['title']}
 CHARACTERS (use these exact names): {chars}
 Return ONLY a JSON array. Each item: {{"title": short French title, "image_prompt": English description of the
-first frame (subject, frozen action, setting, framing, lighting), "motion_prompt": English description of what
-moves (subject motion, camera motion, ambient sound), one simple action, one present-tense paragraph; never
-re-describe faces, hair or clothes, never name anyone or anything outside the frame, prefer a static camera, "seconds": number between 2 and {MAX_SECONDS:g},
+first frame, in this order: subject and framing (face large in frame for characters), frozen action, key light and
+rim light, soft background, lens and aperture, color grade, ending with "clean low-noise image, crisp texture, sharp
+focus on the eyes" (or on the main subject), "motion_prompt": English description of what
+moves (subject motion, camera motion, ambient sound), two or three short beats in order joined by "then", one
+present-tense paragraph; give one camera move with a clear end point; when a character moves, say they stay in the same
+spot and their face stays large and centered until the end; in landscapes name what moves (wind, leaves, mist, water)
+with gentle verbs and keep the light steady; never
+re-describe faces, hair or clothes, never name anyone or anything outside the frame, "seconds": number between 2 and {MAX_SECONDS:g},
 "characters": [names present]}}. Tell a story with a setup, an obstacle and a resolution. Vary the framings."""
     raw = await gen_text(prompt, as_json=True)
     m = re.search(r"\[.*\]", raw, re.S)
@@ -4415,11 +4795,11 @@ async def update_shot(project_id: str, shot: int, image_prompt: str = "", motion
     if title:
         s["title"] = title
     if image_prompt:
-        s.update(image_prompt=image_prompt, image=None, video=None, seed=None)
+        s.update(image_prompt=image_prompt, image=None, video=None, video_source=None, seed=None)
     if motion_prompt:
-        s.update(motion_prompt=motion_prompt, video=None, seed=None)
+        s.update(motion_prompt=motion_prompt, video=None, video_source=None, seed=None)
     if seconds:
-        s.update(seconds=clamp_seconds(seconds), video=None)
+        s.update(seconds=clamp_seconds(seconds), video=None, video_source=None)
     s["error"] = None
     p["film"] = None
     save(p)
@@ -4629,9 +5009,12 @@ async def generate_image(prompt: str, aspect_ratio: str = "16:9", reference_imag
 async def quick_video(prompt: str, image_path: str = "", aspect_ratio: str = "16:9", seconds: float = 4,
                       seed: int = -1, quality: str = "standard") -> str:
     """Clip seul, hors projet, avec LTX-2.5 (tache de fond). Avec image_path (chemin sur le pod) : anime
-    cette image. Sans : texte vers video. Suis avec job_status, qui te montrera des images du clip a la fin."""
+    cette image. Sans : texte vers video. quality : brouillon (petit, pour essayer), standard (Full HD) ou
+    production (Full HD, plus de detail, plus lent). Suis avec job_status, qui te montrera des images du clip a la fin."""
     if aspect_ratio not in DIMS:
         return f"Erreur : aspect_ratio doit etre parmi {list(DIMS)}"
+    if quality not in QUALITES:
+        return f"Erreur : quality doit etre parmi {list(QUALITES)}"
     img = Path(image_path) if image_path else None
     if img and not img.exists():
         return f"Erreur : image introuvable : {image_path}"
@@ -4644,6 +5027,64 @@ async def quick_video(prompt: str, image_path: str = "", aspect_ratio: str = "16
         return f"Video : {link(f)}\nChemin sur le pod : {f}\nseed : {s}"
 
     return start_job("clip", "", run)
+
+
+UPSCALE_SIZES = {"1080p": 1080, "1440p": 1440}
+
+
+@mcp.tool()
+@guarded
+async def upscale_video(path: str = "", project_id: str = "", shots: list[int] | None = None,
+                        size: str = "1440p", strength: float = 0.5) -> str:
+    """Finition : redonne du detail et agrandit une video avec SeedVR2 (tache de fond, quelques minutes par
+    clip). Cible : path (un clip), ou project_id (tous ses plans animes, ou shots=[n]) ; relance ensuite
+    assemble_film. size : 1080p ou 1440p. strength : 0.1 a 1, 0.5 conseille
+    (au-dela, les grains de peau sont accentues). A faire en dernier, sur des clips deja valides : l'upscaler ne
+    corrige ni un visage qui derive ni une main ratee. L'original est garde. Suis avec job_status."""
+    if size not in UPSCALE_SIZES:
+        return f"Erreur : size doit etre parmi {list(UPSCALE_SIZES)}"
+    strength = max(0.1, min(1.0, float(strength)))
+    if path:
+        src = safe_path(path)
+        if src.suffix.lower() not in VIDEO_EXT:
+            return f"Erreur : ce n'est pas une video : {src.name}"
+        f = OUTPUT_DIR / "videos" / "clips" / f"{src.stem}_{size}.mp4"
+
+        async def run(job):
+            job["step"] = f"upscale {size}"
+            d = await upscale_clip(src, f, UPSCALE_SIZES[size], strength, job)
+            job["file"] = str(f)
+            return f"Video : {link(f)}\nChemin sur le pod : {f}\n{d}"
+
+        return start_job("upscale", "", run)
+    if not project_id:
+        return "Erreur : donne path ou project_id."
+    todo = [s["n"] for s in load(project_id)["shots"] if s.get("video") and (not shots or s["n"] in shots)]
+    if not todo:
+        return "Erreur : aucun plan anime a agrandir."
+
+    async def run_projet(job):
+        for i, n in enumerate(todo, 1):
+            job["step"] = f"upscale du plan {n} ({i}/{len(todo)})"
+            p = load(project_id)
+            s = get_shot(p, n)
+            src = Path(s.get("video_source") or s["video"])
+            if not src.exists():
+                src = Path(s["video"])
+            f = pdir(project_id) / "shots" / f"{n:02d}_{size}.mp4"
+            try:
+                await upscale_clip(src, f, UPSCALE_SIZES[size], strength, job)
+            except Exception as e:  # noqa: BLE001
+                job["errors"].append(f"plan {n} upscale : {e}")
+                continue
+            p = load(project_id)
+            s = get_shot(p, n)
+            s.update(video=str(f), video_source=str(src))
+            p["film"] = None
+            save(p)
+        return describe(load(project_id)) + "\nRelance assemble_film pour remonter le film."
+
+    return start_job("upscale", project_id, run_projet)
 
 
 # ----------------------------------------------------------------- serveur HTTP
@@ -4822,14 +5263,14 @@ case ${1:-suivi} in
   fermer|close) garder COMFY_LISTEN 127.0.0.1; COMFY_LISTEN=127.0.0.1; arreter_comfy
              if demarrer; then ok "ComfyUI n'est plus joignable que depuis le pod"; else exit 1; fi ;;
   mcp-install|reparer-mcp)
-             p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
+             arreter_mcp
              poser_commande
              installer_mcp
              if demarrer_mcp; then ok "MCP : $(mcp_adresse)"; else exit 1; fi ;;
   mcp)       if demarrer_mcp; then ok "$(mcp_adresse)"; else exit 1; fi ;;
-  stopmcp)   p=$(mcp_pid); if [ -n "$p" ]; then kill "$p"; ok "MCP arrete"; else echo "MCP ne tourne pas"; fi ;;
+  stopmcp)   if arreter_mcp; then ok "MCP arrete"; else echo "MCP ne tourne pas"; fi ;;
   adresse|url) echo "ComfyUI : $(adresse)"; echo "MCP     : $(mcp_adresse)" ;;
-  secret)    p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
+  secret)    arreter_mcp
              MCP_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'); garder MCP_SECRET "$MCP_SECRET"
              if demarrer_mcp; then ok "Nouvelle adresse (l'ancienne ne marche plus) : $(mcp_adresse)"; else exit 1; fi ;;
   journal|logs) tail -n 100 -f "$CLOG" ;;
