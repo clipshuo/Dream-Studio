@@ -15,9 +15,26 @@ puis décodage vidéo et audio dans un seul MP4. Nœuds du cœur de ComfyUI uniq
 Repris du template officiel `video_ltx2_5_dfr_i2v` : des images clés de détail (une par seconde) sont générées avec
 la vidéo, l'étape 2 utilise en plus un LoRA de détail, et une étape 3 facultative double la fluidité (48 i/s pour la
 même durée). Marqueur en plus : `{{temporal}}` (booléen, `true` = étape 3 activée, `false` = sortie à 24 i/s, plus rapide).
-Garder 24 i/s en entrée : l'intervalle des images clés est réglé pour 24. L'image de départ est réduite à 25 % avant
-d'être injectée, comme dans le template officiel ; c'est le premier réglage à essayer de changer (nœud `35`) si la
-première image paraît floue. Les trois étapes utilisent la même graine, comme l'officiel.
+Garder 24 i/s en entrée : l'intervalle des images clés est réglé pour 24. Les trois étapes utilisent la même graine.
+
+## Corrections du 1er janvier 2027 (après les premiers rendus réels)
+
+Constat sur le pod : le visage dérive dans les deux modes, et en DFR la première image est floue et les enseignes se
+déforment. Les fichiers ont été rapprochés du code de référence de Lightricks (dépôt LTX-2, `ltx_pipelines`). Les
+versions d'avant sont dans `officiel/`.
+
+- `i2v.json` : force de l'image à l'étape 1 passée de 0.7 à 1.0 (la première image reste exactement la photo), et
+  l'étape 2 reçoit l'image non compressée, comme dans l'exemple deux étapes de ComfyUI-LTXVideo.
+- `i2v_dfr.json` : l'image n'est plus réduite à 25 % avant d'être injectée (le code de référence l'encode à la taille
+  de chaque étape). LoRA de détail à 0.5 au lieu de 1.0 (`DETAILING_LORA_STRENGTH = 0.5` dans le code de référence).
+- `t2v_dfr.json` : LoRA de détail à 0.5.
+
+Réglages laissés tels quels, à essayer ensuite si besoin : sampler `euler` en DFR (le code de référence utilise
+`euler_ancestral` pour LTX-2.5), compression de l'image `img_compression` 18 (valeur d'entraînement du modèle),
+sigmas de l'étape 2. Si la vidéo devient trop figée avec la force 1.0, revenir à 0.7 (nœud `33` de `i2v.json`).
+
+Levier sans toucher aux fichiers : la taille. En 1280 x 704, l'étape 1 travaille sur une grille de 20 x 11 cases,
+donc un visage tient sur quelques cases. Lightricks règle par défaut son exemple en 1920 x 1088 (étape 1 en 960 x 544).
 
 ## Marqueurs à remplacer
 

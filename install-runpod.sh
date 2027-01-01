@@ -836,7 +836,7 @@ ecrire_mcp() {
         "9",
         0
       ],
-      "strength": 0.7,
+      "strength": 1.0,
       "bypass": false
     }
   },
@@ -851,7 +851,7 @@ ecrire_mcp() {
         0
       ],
       "image": [
-        "32",
+        "31",
         0
       ],
       "latent": [
@@ -1321,7 +1321,7 @@ WFJSON
     },
     "inputs": {
       "image": [
-        "35",
+        "31",
         0
       ],
       "img_compression": 18
@@ -1360,7 +1360,7 @@ WFJSON
         0
       ],
       "image": [
-        "35",
+        "31",
         0
       ],
       "latent": [
@@ -1369,21 +1369,6 @@ WFJSON
       ],
       "strength": 1.0,
       "bypass": false
-    }
-  },
-  "35": {
-    "class_type": "ResizeImageMaskNode",
-    "_meta": {
-      "title": "Image reduite (reglage officiel 0.25)"
-    },
-    "inputs": {
-      "input": [
-        "31",
-        0
-      ],
-      "resize_type": "scale by multiplier",
-      "scale_method": "area",
-      "resize_type.multiplier": 0.25
     }
   },
   "40": {
@@ -1426,7 +1411,7 @@ WFJSON
         0
       ],
       "lora_name": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
-      "strength_model": 1.0
+      "strength_model": 0.5
     }
   },
   "52": {
@@ -1649,7 +1634,7 @@ WFJSON
         0
       ],
       "image": [
-        "35",
+        "31",
         0
       ],
       "latent": [
@@ -2821,7 +2806,7 @@ WFJSON
         0
       ],
       "lora_name": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
-      "strength_model": 1.0
+      "strength_model": 0.5
     }
   },
   "52": {

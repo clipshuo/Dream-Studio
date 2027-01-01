@@ -6,8 +6,9 @@ Tu donnes une idée ou un script à ton assistant (Claude, par exemple). Il déc
 crée les images, anime chaque plan, puis monte le film. Tout tourne sur un pod GPU loué à l'heure,
 avec des modèles ouverts.
 
-> **État du projet : version de départ, pas encore essayée sur une vraie carte graphique.**
-> Le détail de ce qui est vérifié est [plus bas](#-ce-qui-est-testé-et-ce-qui-ne-lest-pas). À lire avant de s'en servir.
+> **État du projet : version de départ, en cours de rodage.**
+> Les premiers rendus sur une vraie carte datent du 1er janvier 2027 et ont déjà amené des corrections.
+> Le détail est [plus bas](#-ce-qui-est-testé-et-ce-qui-ne-lest-pas). À lire avant de s'en servir.
 
 ## ✨ Ce que ça fait
 
@@ -67,7 +68,7 @@ Pour les images Nano Banana, dépose le fichier de clé du compte de service Goo
 | [`install-runpod.sh`](install-runpod.sh) | Le script d'installation complet. Il est **fabriqué**, ne pas le modifier à la main. |
 | [`runpod/sources/`](runpod/sources/) | Les morceaux du script (`install.head`, `install.tail`) et `assembler.sh` qui les réunit. |
 | [`mcp/`](mcp/) | Le serveur MCP : projets, storyboard, images, animation, montage. |
-| [`workflows/`](workflows/) | 4 workflows LTX-2.5 pour ComfyUI (texte ou image vers vidéo, standard et DFR). Voir son [README](workflows/README.md). |
+| [`workflows/`](workflows/) | 4 workflows LTX-2.5 pour ComfyUI (texte ou image vers vidéo, standard et DFR). Voir son [README](workflows/README.md). `officiel/` garde les versions d'avant correction. |
 | [`images-realistes/`](images-realistes/) | Workflow Krea 2 Turbo et styles de photo. |
 | [`modeles/`](modeles/) | Listes de modèles par taille de carte. |
 | [`docs/`](docs/) | Constats techniques vérifiés pendant la construction. |
@@ -101,14 +102,14 @@ Sur le pod, les réglages sont gardés dans `/root/dream-studio.env`, lisible pa
 - un appel MCP par le chemin secret ;
 - les 4 workflows vidéo, acceptés par un vrai ComfyUI (commit 507b583) jusqu'au chargement des modèles.
 
-**Pas encore essayé** :
+**Premiers rendus réels** (L40S, 1er janvier 2027) : l'installation et la génération ont tourné sur un pod.
+Constat : le visage dérive en image vers vidéo, et en mode DFR la première image est floue. Les workflows ont été
+corrigés en conséquence (voir [`workflows/README.md`](workflows/README.md)), mais **ces corrections ne sont pas encore
+confirmées par de nouveaux rendus**.
 
-- une génération de vidéo ou d'image sur une vraie carte ;
-- les téléchargements depuis Hugging Face ;
-- Vertex AI (Nano Banana) et le proxy réel de RunPod ;
-- les durées, la mémoire utilisée et la qualité obtenue.
+**Pas encore mesuré** : les durées, la mémoire utilisée, la qualité sur des plans longs, le profil 24 à 32 Go.
 
-Attends-toi donc à des corrections au premier vrai lancement.
+Attends-toi donc à d'autres corrections.
 
 ## 📜 Licences
 

@@ -441,7 +441,7 @@
         0
       ],
       "lora_name": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
-      "strength_model": 1.0
+      "strength_model": 0.5
     }
   },
   "52": {
