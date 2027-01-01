@@ -3981,7 +3981,9 @@ async def comfy_run(wf: dict, timeout: int = VIDEO_TIMEOUT, exts: tuple = VIDEO_
         for out in entry.get("outputs", {}).values():
             for items in out.values():
                 for it in items if isinstance(items, list) else []:
-                    if isinstance(it, dict) and str(it.get("filename", "")).lower().endswith(exts):
+                    # type "input" : apercu du fichier source (LoadVideo), pas le rendu.
+                    if (isinstance(it, dict) and it.get("type") != "input"
+                            and str(it.get("filename", "")).lower().endswith(exts)):
                         v = await c.get(f"{COMFYUI_URL}/api/view", timeout=300, params={
                             "filename": it["filename"], "subfolder": it.get("subfolder", ""),
                             "type": it.get("type", "output")})
