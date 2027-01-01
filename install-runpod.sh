@@ -748,8 +748,8 @@ ecrire_mcp() {
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 16
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -1250,8 +1250,8 @@ WFJSON
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 8
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -2307,8 +2307,8 @@ WFJSON
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 16
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -2728,8 +2728,8 @@ WFJSON
       ],
       "tile_size": 512,
       "overlap": 64,
-      "temporal_size": 64,
-      "temporal_overlap": 8
+      "temporal_size": 256,
+      "temporal_overlap": 32
     }
   },
   "25": {
@@ -4515,7 +4515,7 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
 1. create_project(title, idea, aspect_ratio, style, characters)
    - aspect_ratio : 16:9 (YouTube), 9:16 (TikTok, Reels, Shorts), 1:1, 4:3, 3:4.
    - quality : "brouillon" (petite taille) pour essayer un mouvement, "standard" (Full HD) pour le rendu
-     normal, "production" (Full HD, plus de detail) pour le rendu final, environ 1,5 fois plus lent.
+     normal, a prendre par defaut. "production" (Full HD, plus de detail) : 1,5 a 2 fois plus lent, camera moins stable.
    - style : UNE phrase en anglais appliquee a toutes les images (ex. "35mm film, warm golden light,
      shallow depth of field, photorealistic"). C'est ce qui donne l'unite visuelle.
    - characters : [{"name": "Lena", "description": "woman in her 30s, short black hair, red raincoat"}].

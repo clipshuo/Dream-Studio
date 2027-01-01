@@ -41,8 +41,15 @@ sigmas de l'étape 2. Si la vidéo devient trop figée avec la force 1.0, reveni
 | 1920 x 1088, standard | 82 s | visage plus fidèle à la photo, peau détaillée, enseignes lisibles |
 | 1920 x 1088, production (DFR) | 117 s | peau et yeux plus nets, première image nette, mouvement plus ample, mais visage un peu moins fidèle en fin de clip qu'en standard |
 | idem avec l'étape 3 (48 i/s) | 421 s | plus fluide, mais image plus douce, non retenu par défaut |
-| décodage `temporal_size` 256 au lieu de 64 | 82 s | quasi identique, non retenu |
+| décodage `temporal_size` 256 au lieu de 64 | 82 s | **retenu** : supprime les sauts, voir ci-dessous |
 | étape 2 démarrée à 0.909 au lieu de 0.85 | 138 s | pas de gain visible, non retenu |
+
+**Sauts dans l'image.** Avec `temporal_size` 64, le décodeur traite la vidéo par tranches de 64 images puis les fond
+ensemble. Chaque tranche invente un grain un peu différent : la texture change d'un coup à chaque raccord. En production
+(recouvrement de 8 images), un plan fixe de 5 s sautait ainsi aux images 56 et 112, soit 2,3 s et 4,7 s. Avec
+`temporal_size` 256, un plan de 10 s à 24 i/s tient en une seule tranche : plus de raccord, même temps de calcul.
+Ce défaut ne se voit pas sur des images fixes, il faut comparer les images qui se suivent. Une sortie à 48 i/s de plus
+de 5 s garde des raccords.
 
 Le Full HD est donc la taille par défaut du serveur MCP. Le 1280 x 704 reste disponible : `quality="brouillon"`.
 
