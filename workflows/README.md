@@ -33,8 +33,29 @@ Réglages laissés tels quels, à essayer ensuite si besoin : sampler `euler` en
 `euler_ancestral` pour LTX-2.5), compression de l'image `img_compression` 18 (valeur d'entraînement du modèle),
 sigmas de l'étape 2. Si la vidéo devient trop figée avec la force 1.0, revenir à 0.7 (nœud `33` de `i2v.json`).
 
-Levier sans toucher aux fichiers : la taille. En 1280 x 704, l'étape 1 travaille sur une grille de 20 x 11 cases,
+**Confirmé par de nouveaux rendus** le même jour (L40S, un plan de test, même image et même graine, jugé à l'œil) :
+
+| Réglage | Calcul pour 5 s | Constat |
+|---|---|---|
+| 1280 x 704, standard | 42 s | visage un peu mou, enseignes qui se déforment en fin de clip |
+| 1920 x 1088, standard | 82 s | visage plus fidèle à la photo, peau détaillée, enseignes lisibles |
+| 1920 x 1088, production (DFR) | 117 s | peau et yeux plus nets, première image nette, mouvement plus ample |
+| étape 2 démarrée à 0.909 au lieu de 0.85 | 138 s | pas de gain visible, non retenu |
+
+Le Full HD est donc la taille par défaut du serveur MCP. Le 1280 x 704 reste disponible : `quality="brouillon"`.
+
+Levier principal : la taille. En 1280 x 704, l'étape 1 travaille sur une grille de 20 x 11 cases,
 donc un visage tient sur quelques cases. Lightricks règle par défaut son exemple en 1920 x 1088 (étape 1 en 960 x 544).
+
+## Finition : `upscale.json`
+
+Agrandit un clip et lui redonne du détail avec SeedVR2 7B (Apache 2.0, nœuds du cœur de ComfyUI), outil MCP
+`upscale_video`. Marqueurs : `{{video}}` (nom renvoyé par `/api/upload/image`), `{{scale}}` (multiplicateur),
+`{{strength}}` (part de SeedVR2 mélangée à l'original), `{{prefix}}`. Sortie : nœud `15`.
+
+À 1.0, SeedVR2 rend très net mais accentue les grains de beauté et les imperfections de la peau. Le mélange à 0.5
+garde le gain de netteté avec un rendu naturel. Il ne corrige pas un visage qui a déjà dérivé. Compter environ
+2 min 30 de calcul pour 5 s en 1920 x 1088.
 
 ## Marqueurs à remplacer
 
@@ -53,11 +74,13 @@ Pas de marqueur `{{steps}}` ni `{{seconds}}` : les pas sont fixés par les sigma
 
 ## Tailles conseillées
 
-| Format | Standard | Haute qualité |
+| Format | Brouillon | Standard et production |
 |---|---|---|
 | 16:9 | 1280 x 704 | 1920 x 1088 |
 | 9:16 | 704 x 1280 | 1088 x 1920 |
-| 1:1 | 960 x 960 | 1280 x 1280 |
+| 1:1 | 960 x 960 | 1408 x 1408 |
+| 4:3 | 1024 x 768 | 1664 x 1280 |
+| 3:4 | 768 x 1024 | 1280 x 1664 |
 
 Durée : 5 s par défaut (121 images). 10 s (241 images) reste raisonnable. Les limites réelles dépendent de la
 mémoire de la carte et n'ont pas été mesurées.
@@ -80,6 +103,11 @@ En plus pour le mode DFR :
 
 - `latent_upscale_models/ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors`
 - `loras/ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors`
+
+Pour la finition (`upscale.json`) :
+
+- `diffusion_models/seedvr2_7b_fp16.safetensors`
+- `vae/seedvr2_ema_vae_fp16.safetensors`
 
 Non utilisés ici : le duration head et le petit Gemma du prompt enhancer.
 

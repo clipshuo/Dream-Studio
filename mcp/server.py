@@ -57,13 +57,17 @@ VIDEO_TIMEOUT = int(os.environ.get("LTX_TIMEOUT", "1800"))
 NEGATIVE = os.environ.get("LTX_NEGATIVE", "pc game, console game, video game, cartoon, childish, ugly")
 
 # Taille finale de la video par format (multiples de 64, exiges par les workflows en deux etapes).
-# Haute qualite : LTX_DIMS='{"16:9":[1920,1088],"9:16":[1088,1920]}'
-DIMS = {"16:9": (1280, 704), "9:16": (704, 1280), "1:1": (960, 960), "4:3": (1024, 768), "3:4": (768, 1024)}
+# Full HD par defaut : a 1280x704, l'etape 1 travaille en 640x352 et les visages derivent (teste le 2027-01-01).
+DIMS = {"16:9": (1920, 1088), "9:16": (1088, 1920), "1:1": (1408, 1408), "4:3": (1664, 1280), "3:4": (1280, 1664)}
+# Qualite "brouillon" : petite taille, pour essayer un mouvement ou un cadrage.
+DIMS_BROUILLON = {"16:9": (1280, 704), "9:16": (704, 1280), "1:1": (960, 960), "4:3": (1024, 768), "3:4": (768, 1024)}
 try:
     DIMS.update({k: tuple(v) for k, v in json.loads(os.environ.get("LTX_DIMS", "{}")).items()})
 except Exception:
     pass
-# Qualite video : "standard" (t2v/i2v, deux etapes) ou "production" (t2v_dfr/i2v_dfr, plus lent, plus fin).
+# Qualite video : "brouillon" (petite taille), "standard" (Full HD, deux etapes) ou "production"
+# (Full HD, t2v_dfr/i2v_dfr, images cles de detail, plus lent).
+QUALITES = ("brouillon", "standard", "production")
 QUALITY = os.environ.get("LTX_QUALITY", "standard")
 # En production seulement : etape 3 (upscaler temporel), sortie a 2 x fps.
 TEMPORAL = os.environ.get("LTX_TEMPORAL", "0") == "1"
@@ -389,7 +393,7 @@ async def gen_krea_bytes(prompt: str, aspect_ratio: str = "16:9", photo_style: s
     if aspect_ratio in cfg.get("formats", {}):
         w, h = cfg["formats"][aspect_ratio]
     else:
-        vw, vh = DIMS.get(aspect_ratio, DIMS["16:9"])
+        vw, vh = DIMS_BROUILLON.get(aspect_ratio, DIMS_BROUILLON["16:9"])
         w, h = round(vw * 1.5 / 16) * 16, round(vh * 1.5 / 16) * 16
     seed = int.from_bytes(os.urandom(4), "big") if seed is None or seed < 0 else int(seed)
     wf = json.loads(KREA_WORKFLOW.read_text(encoding="utf-8"))
@@ -430,7 +434,8 @@ def fit_image(src: Path, w: int, h: int) -> bytes:
 async def make_video(prompt: str, out: Path, aspect_ratio: str, seconds: float,
                      image: Path | None = None, seed: int | None = None, steps: int = 0,
                      quality: str = "") -> int:
-    w, h = DIMS.get(aspect_ratio, DIMS["16:9"])
+    dims = DIMS_BROUILLON if (quality or QUALITY) == "brouillon" else DIMS
+    w, h = dims.get(aspect_ratio, dims["16:9"])
     seed = int.from_bytes(os.urandom(4), "big") if seed is None or seed < 0 else int(seed)
     params = {"prompt": prompt, "negative_prompt": NEGATIVE, "width": w, "height": h,
               "frames": frames_for(seconds), "fps": FPS, "seconds": float(seconds), "seed": seed,
@@ -450,6 +455,29 @@ async def make_video(prompt: str, out: Path, aspect_ratio: str, seconds: float,
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(data)
     return seed
+
+
+async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5) -> str:
+    """Redonne du detail et agrandit un clip avec SeedVR2 7B. target = petit cote voulu en pixels.
+    strength : part de SeedVR2 dans le melange avec l'original (1 = brut, accentue trop la peau)."""
+    info = await video_info(src)
+    side = min(info["width"], info["height"])
+    if not side:
+        raise RuntimeError(f"video illisible : {src}")
+    scale = round(max(1.0, target / side), 4)
+    up = f"dream_{uuid.uuid4().hex[:10]}{src.suffix.lower()}"
+    async with httpx.AsyncClient(timeout=300) as c:
+        r = await c.post(f"{COMFYUI_URL}/api/upload/image", data={"overwrite": "true"},
+                         files={"image": (up, src.read_bytes(), "video/mp4")})
+        r.raise_for_status()
+        up = r.json().get("name", up)
+    data = await comfy_run(load_workflow("upscale", {"video": up, "scale": scale, "strength": strength,
+                                                     "prefix": f"dream/up_{out.stem}"}))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(out)
+    return f"{info['width']}x{info['height']} agrandi x{scale:g}"
 
 
 # ----------------------------------------------------------------- etapes de la chaine
@@ -532,7 +560,7 @@ async def step_videos(job: dict, pid: str, only: list, redo: bool) -> None:
             f = d / "shots" / f"{s['n']:02d}.mp4"
             s["seed"] = await make_video(s["motion_prompt"], f, p["aspect_ratio"], s["seconds"], img,
                                          None if redo else s.get("seed"), quality=p.get("quality", ""))
-            s.update(video=str(f), error=None)
+            s.update(video=str(f), video_source=None, error=None)
             p["film"] = None
         except Exception as e:  # noqa: BLE001
             s["error"] = f"video : {e}"
@@ -570,7 +598,12 @@ async def step_assemble(pid: str, music_path: str = "", music_volume: float = 0.
     missing = [s["n"] for s in p["shots"] if s not in clips]
     if not clips:
         raise RuntimeError("aucun plan anime a assembler")
-    w, h = DIMS.get(p["aspect_ratio"], DIMS["16:9"])
+    # Taille du film = celle du plus grand clip (un clip agrandi par upscale_video garde son gain).
+    tailles = [await video_info(s["video"]) for s in clips]
+    big = max(tailles, key=lambda t: t["width"] * t["height"])
+    w, h = big["width"] // 2 * 2, big["height"] // 2 * 2
+    if 1088 in (w, h):  # LTX exige des multiples de 64 ; le vrai Full HD fait 1080
+        w, h = (1080 if w == 1088 else w), (1080 if h == 1088 else h)
     cmd, fc, total = ["ffmpeg", "-y", "-v", "error"], [], 0.0
     out_fps = FPS * 2 if TEMPORAL and p.get("quality") == "production" else FPS
     for i, s in enumerate(clips):
@@ -782,7 +815,8 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
 
 1. create_project(title, idea, aspect_ratio, style, characters)
    - aspect_ratio : 16:9 (YouTube), 9:16 (TikTok, Reels, Shorts), 1:1, 4:3, 3:4.
-   - quality : "standard" pour les essais, "production" pour le rendu final (nettement plus lent).
+   - quality : "brouillon" (petite taille) pour essayer un mouvement, "standard" (Full HD) pour le rendu
+     normal, "production" (Full HD, plus de detail) pour le rendu final, environ 1,5 fois plus lent.
    - style : UNE phrase en anglais appliquee a toutes les images (ex. "35mm film, warm golden light,
      shallow depth of field, photorealistic"). C'est ce qui donne l'unite visuelle.
    - characters : [{"name": "Lena", "description": "woman in her 30s, short black hair, red raincoat"}].
@@ -808,7 +842,9 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
    quelques minutes par plan selon la carte.
 5. Retouches : update_shot puis relance l'etape ; seul ce plan est refait. assemble_film peut etre relance
    a volonte (musique, volume).
-Outils rapides hors projet : generate_image, quick_video.
+6. Finition (facultative) : upscale_video(project_id) agrandit en 1440p et redonne du detail aux clips valides,
+   puis relance assemble_film.
+Outils rapides hors projet : generate_image, quick_video, upscale_video(path).
 
 CONTROLE DES RENDUS : TU DOIS TOUT REGARDER
 Tu es responsable de la qualite. Ne dis jamais qu'un rendu est bon sans l'avoir vu.
@@ -879,7 +915,7 @@ async def check_status() -> str:
                  f"{g.get('vram_total', 0) / 1e9:.1f} Go, file d'attente {len(q.get('queue_running', [])) + len(q.get('queue_pending', []))}")
     except Exception as e:  # noqa: BLE001
         L.append(f"ComfyUI INJOIGNABLE ({COMFYUI_URL}) : {e}")
-    for n in ("i2v", "t2v", "i2v_dfr", "t2v_dfr"):
+    for n in ("i2v", "t2v", "i2v_dfr", "t2v_dfr", "upscale"):
         f = WORKFLOWS_DIR / f"{n}.json"
         L.append(f"Workflow {n} : {'OK' if f.exists() else 'MANQUANT (' + str(f) + ')'}")
     L.append(f"Krea 2 : {'OK, ' + str(len(krea_styles().get('styles', {}))) + ' styles' if krea_ready() else 'workflow MANQUANT (' + str(KREA_WORKFLOW) + ')'}")
@@ -911,7 +947,8 @@ async def create_project(title: str, idea: str = "", aspect_ratio: str = "16:9",
     """Cree un projet de film. image_engine : "auto" (Krea 2 cree le visage realiste de chaque personnage et
     les plans sans personnage, Nano Banana fait les plans avec personnages en gardant le meme visage),
     "nano" (tout Nano Banana) ou "krea" (tout Krea 2, sans coherence de visage). photo_style : style photo
-    Krea 2 (voir studio_guide). quality : "standard" (rapide) ou "production" (plus fin, plus lent). characters : [{"name", "description"}] (optionnel, "image_path" pour
+    Krea 2 (voir studio_guide). quality : "brouillon" (petite taille, pour essayer), "standard" (Full HD)
+    ou "production" (Full HD, plus de detail, plus lent). characters : [{"name", "description"}] (optionnel, "image_path" pour
     fournir soi-meme l'image de reference). Rend l'identifiant du projet a passer aux autres outils."""
     if aspect_ratio not in DIMS:
         return f"Erreur : aspect_ratio doit etre parmi {list(DIMS)}"
@@ -919,8 +956,8 @@ async def create_project(title: str, idea: str = "", aspect_ratio: str = "16:9",
         return "Erreur : image_engine doit etre auto, nano ou krea"
     if photo_style and photo_style not in krea_styles().get("styles", {}):
         return f"Erreur : photo_style inconnu. Choix : {list(krea_styles().get('styles', {}))}"
-    if quality not in ("standard", "production"):
-        return "Erreur : quality doit etre standard ou production"
+    if quality not in QUALITES:
+        return f"Erreur : quality doit etre parmi {list(QUALITES)}"
     pid = f"{slug(title)}-{uuid.uuid4().hex[:4]}"
     chars = []
     for c in characters or []:
@@ -1009,11 +1046,11 @@ async def update_shot(project_id: str, shot: int, image_prompt: str = "", motion
     if title:
         s["title"] = title
     if image_prompt:
-        s.update(image_prompt=image_prompt, image=None, video=None, seed=None)
+        s.update(image_prompt=image_prompt, image=None, video=None, video_source=None, seed=None)
     if motion_prompt:
-        s.update(motion_prompt=motion_prompt, video=None, seed=None)
+        s.update(motion_prompt=motion_prompt, video=None, video_source=None, seed=None)
     if seconds:
-        s.update(seconds=clamp_seconds(seconds), video=None)
+        s.update(seconds=clamp_seconds(seconds), video=None, video_source=None)
     s["error"] = None
     p["film"] = None
     save(p)
@@ -1223,9 +1260,12 @@ async def generate_image(prompt: str, aspect_ratio: str = "16:9", reference_imag
 async def quick_video(prompt: str, image_path: str = "", aspect_ratio: str = "16:9", seconds: float = 4,
                       seed: int = -1, quality: str = "standard") -> str:
     """Clip seul, hors projet, avec LTX-2.5 (tache de fond). Avec image_path (chemin sur le pod) : anime
-    cette image. Sans : texte vers video. Suis avec job_status, qui te montrera des images du clip a la fin."""
+    cette image. Sans : texte vers video. quality : brouillon (petit, pour essayer), standard (Full HD) ou
+    production (Full HD, plus de detail, plus lent). Suis avec job_status, qui te montrera des images du clip a la fin."""
     if aspect_ratio not in DIMS:
         return f"Erreur : aspect_ratio doit etre parmi {list(DIMS)}"
+    if quality not in QUALITES:
+        return f"Erreur : quality doit etre parmi {list(QUALITES)}"
     img = Path(image_path) if image_path else None
     if img and not img.exists():
         return f"Erreur : image introuvable : {image_path}"
@@ -1238,6 +1278,64 @@ async def quick_video(prompt: str, image_path: str = "", aspect_ratio: str = "16
         return f"Video : {link(f)}\nChemin sur le pod : {f}\nseed : {s}"
 
     return start_job("clip", "", run)
+
+
+UPSCALE_SIZES = {"1080p": 1080, "1440p": 1440}
+
+
+@mcp.tool()
+@guarded
+async def upscale_video(path: str = "", project_id: str = "", shots: list[int] | None = None,
+                        size: str = "1440p", strength: float = 0.5) -> str:
+    """Finition : redonne du detail et agrandit une video avec SeedVR2 (tache de fond, quelques minutes par
+    clip). Cible : path (un clip), ou project_id (tous ses plans animes, ou shots=[n]) ; relance ensuite
+    assemble_film. size : 1080p ou 1440p. strength : 0.1 a 1, 0.5 conseille
+    (au-dela, les grains de peau sont accentues). A faire en dernier, sur des clips deja valides : l'upscaler ne
+    corrige ni un visage qui derive ni une main ratee. L'original est garde. Suis avec job_status."""
+    if size not in UPSCALE_SIZES:
+        return f"Erreur : size doit etre parmi {list(UPSCALE_SIZES)}"
+    strength = max(0.1, min(1.0, float(strength)))
+    if path:
+        src = safe_path(path)
+        if src.suffix.lower() not in VIDEO_EXT:
+            return f"Erreur : ce n'est pas une video : {src.name}"
+        f = OUTPUT_DIR / "videos" / "clips" / f"{src.stem}_{size}.mp4"
+
+        async def run(job):
+            job["step"] = f"upscale {size}"
+            d = await upscale_clip(src, f, UPSCALE_SIZES[size], strength)
+            job["file"] = str(f)
+            return f"Video : {link(f)}\nChemin sur le pod : {f}\n{d}"
+
+        return start_job("upscale", "", run)
+    if not project_id:
+        return "Erreur : donne path ou project_id."
+    todo = [s["n"] for s in load(project_id)["shots"] if s.get("video") and (not shots or s["n"] in shots)]
+    if not todo:
+        return "Erreur : aucun plan anime a agrandir."
+
+    async def run_projet(job):
+        for i, n in enumerate(todo, 1):
+            job["step"] = f"upscale du plan {n} ({i}/{len(todo)})"
+            p = load(project_id)
+            s = get_shot(p, n)
+            src = Path(s.get("video_source") or s["video"])
+            if not src.exists():
+                src = Path(s["video"])
+            f = pdir(project_id) / "shots" / f"{n:02d}_{size}.mp4"
+            try:
+                await upscale_clip(src, f, UPSCALE_SIZES[size], strength)
+            except Exception as e:  # noqa: BLE001
+                job["errors"].append(f"plan {n} upscale : {e}")
+                continue
+            p = load(project_id)
+            s = get_shot(p, n)
+            s.update(video=str(f), video_source=str(src))
+            p["film"] = None
+            save(p)
+        return describe(load(project_id)) + "\nRelance assemble_film pour remonter le film."
+
+    return start_job("upscale", project_id, run_projet)
 
 
 # ----------------------------------------------------------------- serveur HTTP

@@ -133,14 +133,14 @@ case ${1:-suivi} in
   fermer|close) garder COMFY_LISTEN 127.0.0.1; COMFY_LISTEN=127.0.0.1; arreter_comfy
              if demarrer; then ok "ComfyUI n'est plus joignable que depuis le pod"; else exit 1; fi ;;
   mcp-install|reparer-mcp)
-             p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
+             arreter_mcp
              poser_commande
              installer_mcp
              if demarrer_mcp; then ok "MCP : $(mcp_adresse)"; else exit 1; fi ;;
   mcp)       if demarrer_mcp; then ok "$(mcp_adresse)"; else exit 1; fi ;;
-  stopmcp)   p=$(mcp_pid); if [ -n "$p" ]; then kill "$p"; ok "MCP arrete"; else echo "MCP ne tourne pas"; fi ;;
+  stopmcp)   if arreter_mcp; then ok "MCP arrete"; else echo "MCP ne tourne pas"; fi ;;
   adresse|url) echo "ComfyUI : $(adresse)"; echo "MCP     : $(mcp_adresse)" ;;
-  secret)    p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
+  secret)    arreter_mcp
              MCP_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'); garder MCP_SECRET "$MCP_SECRET"
              if demarrer_mcp; then ok "Nouvelle adresse (l'ancienne ne marche plus) : $(mcp_adresse)"; else exit 1; fi ;;
   journal|logs) tail -n 100 -f "$CLOG" ;;

@@ -104,10 +104,11 @@ Sur le pod, les réglages sont gardés dans `/root/dream-studio.env`, lisible pa
 
 **Premiers rendus réels** (L40S, 1er janvier 2027) : l'installation et la génération ont tourné sur un pod.
 Constat : le visage dérive en image vers vidéo, et en mode DFR la première image est floue. Les workflows ont été
-corrigés en conséquence (voir [`workflows/README.md`](workflows/README.md)), mais **ces corrections ne sont pas encore
-confirmées par de nouveaux rendus**.
+corrigés en conséquence, et de nouveaux rendus en Full HD confirment un visage plus fidèle et des enseignes lisibles
+sur les plans de test (mesures dans [`workflows/README.md`](workflows/README.md)). Un plan de 5 s en Full HD demande
+environ 1 min 20 de calcul en standard, 2 min en production.
 
-**Pas encore mesuré** : les durées, la mémoire utilisée, la qualité sur des plans longs, le profil 24 à 32 Go.
+**Pas encore mesuré** : la qualité sur des plans longs, le profil 24 à 32 Go.
 
 Attends-toi donc à d'autres corrections.
 
@@ -123,6 +124,7 @@ Cette licence ne couvre que le code du dépôt. Les modèles et outils ne sont p
 |---|---|---|
 | LTX-2.5 (Lightricks) | LTX-2.x Community License | Usage commercial gratuit sous 10 M$ de revenus par an. Interdit de concurrencer les offres de Lightricks. Les vidéos doivent être signalées comme générées par IA. |
 | Krea 2 Turbo | Krea Community License | Usage commercial gratuit sous 1 M$ de revenus sur 12 mois glissants. Un filtre de contenu est exigé : **le script n'en installe pas encore**. |
+| SeedVR2 7B (upscaler vidéo) | Apache 2.0 | Libre. |
 | Gemma 4 (encodeur de texte) | Apache 2.0 | Libre. |
 | Nano Banana (Google Vertex AI) | Conditions de Google Cloud | Service payant. |
 | ComfyUI | GPL-3.0 | Installé à part, non copié dans ce dépôt. |
