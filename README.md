@@ -108,6 +108,9 @@ corrigés en conséquence, et de nouveaux rendus en Full HD confirment un visage
 sur les plans de test (mesures dans [`workflows/README.md`](workflows/README.md)). Un plan de 5 s en Full HD demande
 environ 1 min 20 de calcul en standard, 2 min en production.
 
+**Limite connue** : quand un personnage marche vers la caméra, son visage change encore un peu au fil du clip. Un plan
+rapproché, un personnage posé et une caméra lente le gardent mieux.
+
 **Pas encore mesuré** : la qualité sur des plans longs, le profil 24 à 32 Go.
 
 Attends-toi donc à d'autres corrections.

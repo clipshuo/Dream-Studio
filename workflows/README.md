@@ -39,7 +39,9 @@ sigmas de l'étape 2. Si la vidéo devient trop figée avec la force 1.0, reveni
 |---|---|---|
 | 1280 x 704, standard | 42 s | visage un peu mou, enseignes qui se déforment en fin de clip |
 | 1920 x 1088, standard | 82 s | visage plus fidèle à la photo, peau détaillée, enseignes lisibles |
-| 1920 x 1088, production (DFR) | 117 s | peau et yeux plus nets, première image nette, mouvement plus ample |
+| 1920 x 1088, production (DFR) | 117 s | peau et yeux plus nets, première image nette, mouvement plus ample, mais visage un peu moins fidèle en fin de clip qu'en standard |
+| idem avec l'étape 3 (48 i/s) | 421 s | plus fluide, mais image plus douce, non retenu par défaut |
+| décodage `temporal_size` 256 au lieu de 64 | 82 s | quasi identique, non retenu |
 | étape 2 démarrée à 0.909 au lieu de 0.85 | 138 s | pas de gain visible, non retenu |
 
 Le Full HD est donc la taille par défaut du serveur MCP. Le 1280 x 704 reste disponible : `quality="brouillon"`.
