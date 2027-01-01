@@ -57,7 +57,8 @@ Agrandit un clip et lui redonne du détail avec SeedVR2 7B (Apache 2.0, nœuds d
 
 À 1.0, SeedVR2 rend très net mais accentue les grains de beauté et les imperfections de la peau. Le mélange à 0.5
 garde le gain de netteté avec un rendu naturel. Il ne corrige pas un visage qui a déjà dérivé. Compter environ
-2 min 30 de calcul pour 5 s en 1920 x 1088.
+2 min 30 de calcul pour 5 s en 1920 x 1088. Le serveur MCP traite le clip par morceaux puis les fond ensemble :
+5 s en 1440p d'un seul tenant ont saturé les 62 Go de mémoire vive du pod et arrêté ComfyUI.
 
 ## Marqueurs à remplacer
 

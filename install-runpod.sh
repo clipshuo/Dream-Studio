@@ -4074,27 +4074,103 @@ async def make_video(prompt: str, out: Path, aspect_ratio: str, seconds: float,
     return seed
 
 
-async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5) -> str:
+# L'upscale garde toutes les images du clip en memoire vive, en plusieurs copies : un clip de 5 s en 1440p d'un
+# seul tenant a depasse les 62 Go d'un pod et fait tomber ComfyUI (2027-01-01). On travaille donc par morceaux.
+UPSCALE_OVERLAP = 8
+
+
+def upscale_segments(total: int, size: int) -> list:
+    """Morceaux (debut, fin) qui se recouvrent de UPSCALE_OVERLAP images ; le dernier n'est jamais minuscule."""
+    step = size - UPSCALE_OVERLAP
+    if total <= size:
+        return [(0, total)]
+    n = max(2, -(-(total - UPSCALE_OVERLAP) // step))
+    size = min(size, -(-(total + (n - 1) * UPSCALE_OVERLAP) // n))
+    starts = [round(i * (total - size) / (n - 1)) for i in range(n)]
+    return [(a, a + size) for a in starts]
+
+
+async def comfy_free() -> None:
+    """Demande a ComfyUI de liberer les modeles et le cache. Sans gravite si ca echoue."""
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            await c.post(f"{COMFYUI_URL}/api/free", json={"unload_models": True, "free_memory": True})
+        await asyncio.sleep(3)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5, job: dict | None = None) -> str:
     """Redonne du detail et agrandit un clip avec SeedVR2 7B. target = petit cote voulu en pixels.
     strength : part de SeedVR2 dans le melange avec l'original (1 = brut, accentue trop la peau)."""
     info = await video_info(src)
     side = min(info["width"], info["height"])
-    if not side:
+    fps = info["fps"] or FPS
+    total = round(info["duration"] * fps)
+    if not side or total < 1:
         raise RuntimeError(f"video illisible : {src}")
     scale = round(max(1.0, target / side), 4)
-    up = f"dream_{uuid.uuid4().hex[:10]}{src.suffix.lower()}"
-    async with httpx.AsyncClient(timeout=300) as c:
-        r = await c.post(f"{COMFYUI_URL}/api/upload/image", data={"overwrite": "true"},
-                         files={"image": (up, src.read_bytes(), "video/mp4")})
-        r.raise_for_status()
-        up = r.json().get("name", up)
-    data = await comfy_run(load_workflow("upscale", {"video": up, "scale": scale, "strength": strength,
-                                                     "prefix": f"dream/up_{out.stem}"}))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(out)
-    return f"{info['width']}x{info['height']} agrandi x{scale:g}"
+    mpx = info["width"] * info["height"] * scale * scale / 1e6
+    segs = upscale_segments(total, max(25, min(97, int(150 / mpx))))
+    base = (job or {}).get("step", "upscale")
+    work = out.parent / f".up_{uuid.uuid4().hex[:8]}"
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        await comfy_free()
+        parts = []
+        for i, (a, b) in enumerate(segs):
+            if job is not None:
+                job["step"] = f"{base}, morceau {i + 1}/{len(segs)}"
+            cut = work / f"in_{i}.mp4"
+            rc, _, err = await sh("ffmpeg", "-y", "-v", "error", "-i", str(src), "-an", "-vf",
+                                  f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS",
+                                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "4", "-pix_fmt", "yuv420p", str(cut))
+            if rc != 0:
+                raise RuntimeError(f"ffmpeg (decoupe) : {err[-500:]}")
+            up = f"dream_{uuid.uuid4().hex[:10]}.mp4"
+            async with httpx.AsyncClient(timeout=300) as c:
+                r = await c.post(f"{COMFYUI_URL}/api/upload/image", data={"overwrite": "true"},
+                                 files={"image": (up, cut.read_bytes(), "video/mp4")})
+                r.raise_for_status()
+                up = r.json().get("name", up)
+            part = work / f"out_{i}.mp4"
+            part.write_bytes(await comfy_run(load_workflow("upscale", {
+                "video": up, "scale": scale, "strength": strength, "prefix": f"dream/up_{out.stem}"})))
+            parts.append(part)
+        # Montage a l'image pres : parties seules, et fondu d'un morceau a l'autre sur les images communes.
+        cmd, fc, bits = ["ffmpeg", "-y", "-v", "error"], [], []
+
+        def cut_part(k: int, a: int, b: int, name: str) -> None:
+            k0 = segs[k][0]
+            fc.append(f"[{k}:v]trim=start_frame={a - k0}:end_frame={b - k0},setpts=N/({fps:g}*TB),"
+                      f"fps={fps:g},format=yuv420p[{name}]")
+
+        for i, part in enumerate(parts):
+            cmd += ["-i", str(part)]
+            a = segs[i - 1][1] if i else 0
+            b = segs[i + 1][0] if i + 1 < len(segs) else segs[i][1]
+            if b > a:
+                cut_part(i, a, b, f"s{i}")
+                bits.append(f"[s{i}]")
+            if i + 1 < len(segs):
+                n = segs[i][1] - b
+                cut_part(i, b, segs[i][1], f"a{i}")
+                cut_part(i + 1, b, segs[i][1], f"b{i}")
+                w = f"(N+1)/{n + 1}"
+                fc.append(f"[a{i}][b{i}]blend=all_expr='A*(1-{w})+B*{w}'[m{i}]")
+                bits.append(f"[m{i}]")
+        fc.append("".join(bits) + f"concat=n={len(bits)}:v=1:a=0[out]")
+        cmd += ["-i", str(src), "-filter_complex", ";".join(fc), "-map", "[out]", "-map", f"{len(parts)}:a?",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-c:a", "copy", "-movflags", "+faststart",
+                str(work / "final.mp4")]
+        rc, _, err = await sh(*cmd)
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg (assemblage de l'upscale) : {err[-500:]}")
+        (work / "final.mp4").replace(out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        await comfy_free()
+    return f"{info['width']}x{info['height']} agrandi x{scale:g}, en {len(segs)} morceau(x)"
 
 
 # ----------------------------------------------------------------- etapes de la chaine
@@ -4931,7 +5007,7 @@ async def upscale_video(path: str = "", project_id: str = "", shots: list[int] |
 
         async def run(job):
             job["step"] = f"upscale {size}"
-            d = await upscale_clip(src, f, UPSCALE_SIZES[size], strength)
+            d = await upscale_clip(src, f, UPSCALE_SIZES[size], strength, job)
             job["file"] = str(f)
             return f"Video : {link(f)}\nChemin sur le pod : {f}\n{d}"
 
@@ -4952,7 +5028,7 @@ async def upscale_video(path: str = "", project_id: str = "", shots: list[int] |
                 src = Path(s["video"])
             f = pdir(project_id) / "shots" / f"{n:02d}_{size}.mp4"
             try:
-                await upscale_clip(src, f, UPSCALE_SIZES[size], strength)
+                await upscale_clip(src, f, UPSCALE_SIZES[size], strength, job)
             except Exception as e:  # noqa: BLE001
                 job["errors"].append(f"plan {n} upscale : {e}")
                 continue
