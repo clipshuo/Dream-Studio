@@ -909,18 +909,20 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
      Phrases naturelles et detaillees, le plus important d'abord, tout en positif (pas de "no ...").
      Si le visage compte, cadre serre : un petit visage se deforme a l'animation.
    - motion_prompt (anglais) : ce qui BOUGE pendant le plan, en un paragraphe au present (4 a 8 phrases) :
-     mouvement du sujet, camera, son. Une seule action simple par plan.
+     mouvement du sujet, camera, son. Deux ou trois temps courts qui s'enchainent, pas plus.
      * Ne redecris ni le visage, ni les cheveux, ni la tenue : l'image les montre deja.
      * Ne nomme RIEN qui soit hors de l'image (personne, objet, lampe) : LTX le fait souvent entrer dans le
        cadre. Pour un regard, donne une direction ("she looks to the left").
      * Montre une emotion par un geste ou un regard, pas par un mot comme "sad".
-     * Camera : "static camera, locked on a tripod" est le choix sur. Un "slow push-in" zoome souvent trop.
+     * Camera : un seul mouvement, avec son point d'arrivee. "Static camera" reduit l'animation et n'est pas
+       toujours respecte : verifie le clip, relance avec un autre seed si besoin.
      * Un personnage assis ou presque immobile garde mieux son visage que s'il marche vers la camera.
      * Pas de texte a lire dans l'image : il se deforme. Ajoute-le au montage.
      * Plan sans image de depart (texte seul) : la, decris toute la scene, apparence comprise.
      LTX-2.5 genere aussi le SON du clip : decris l'ambiance, les bruitages, et les repliques entre
      guillemets avec la langue et le ton (ex. she says in French, softly: "On y va.").
    - seconds : 2 a __MAX__ s. Un plan court (3 a 5 s) est plus net qu'un plan long.
+   Lis PROMPTS QUI MARCHENT plus bas : des exemples complets a adapter.
    - Raconte une histoire : situation, obstacle, resolution. Varie les cadrages. 5 a 10 plans en general.
 3. Deux facons de produire :
    a) make_film(project_id) : tout d'un coup (images, animation, montage).
@@ -935,6 +937,37 @@ GUIDE = """GUIDE DU REALISATEUR (Dream-Studio)
 6. Finition (facultative) : upscale_video(project_id) agrandit en 1440p et redonne du detail aux clips valides,
    puis relance assemble_film.
 Outils rapides hors projet : generate_image, quick_video, upscale_video(path).
+
+PROMPTS QUI MARCHENT (conseils tires de quelques essais sur cette machine, pas des regles absolues)
+Image : elle decide de la qualite de la video. Une image floue ou granuleuse donne un clip flou ou granuleux.
+- Dans l'ordre : sujet et cadrage, pose, lumiere (source principale, puis contre-jour), arriere-plan flou,
+  optique et ouverture, etalonnage. Pour un personnage, visage grand dans le cadre.
+- Pour un rendu net, finis par : "clean low-noise image, crisp texture, sharp focus on the eyes".
+- Le photo_style film_90s ajoute du grain et adoucit : a eviter si l'on veut du net.
+Animation : ecris les temps dans l'ordre, relies par "then".
+- Portrait : camera, puis micro-expression, puis geste. Si le sujet bouge, precise qu'il reste sur place et
+  que son visage reste grand et centre jusqu'a la fin. "The camera follows her" l'a fait sortir du cadre.
+- Paysage : nomme ce qui bouge dans l'image (vent, feuilles, brume, eau), avec des verbes doux. Des mots forts
+  comme "flames flicker and dance" font exploser la lumiere : prefere "the lantern light stays soft and steady".
+
+Exemple 1, image de portrait (9:16) :
+"Vertical close-up portrait of a woman in her late 20s with short black hair and a dark red wool coat, her face
+fills most of the frame, looking just past the camera. Soft warm light from a shop window on the left, cool blue
+rim light from behind. Night street far behind her, melted into large round bokeh. Shot on an 85mm lens at f/1.8,
+natural skin texture, teal and amber color grade, clean low-noise image, crisp texture, sharp focus on the eyes."
+Exemple 1, animation (5 s) :
+"The camera makes a fast, smooth snap zoom straight into her face and stops in a tight close-up. Then her brows
+tighten slightly and her lips part with a small breath. Then she slowly turns her head to the left while standing
+in the same spot. Her face stays large and centered in the frame until the end. Sound: quiet night street, a soft
+breath, light wind."
+Exemple 2, image de paysage (16:9) :
+"Wide shot of a wooden temple beside a still pond at dawn, a red maple in the left foreground, low mist over the
+water. Soft golden light from the right, cool shadows, distant hills fading into haze. Shot on a 35mm lens at f/8,
+natural colors, clean low-noise image, crisp texture, sharp focus on the temple."
+Exemple 2, animation (5 s) :
+"The camera glides slowly forward and settles before reaching the water. A light breeze moves the maple leaves,
+then a few leaves drift down. Thin mist slides across the pond and small ripples spread over the reflection. The
+light and colors stay steady. Sound: gentle wind in the leaves, soft water."
 
 CONTROLE DES RENDUS : TU DOIS TOUT REGARDER
 Tu es responsable de la qualite. Ne dis jamais qu'un rendu est bon sans l'avoir vu.
@@ -1107,9 +1140,14 @@ async def draft_storyboard(project_id: str, script: str = "", num_shots: int = 6
 IDEA OR SCRIPT: {script or p.get('idea') or p['title']}
 CHARACTERS (use these exact names): {chars}
 Return ONLY a JSON array. Each item: {{"title": short French title, "image_prompt": English description of the
-first frame (subject, frozen action, setting, framing, lighting), "motion_prompt": English description of what
-moves (subject motion, camera motion, ambient sound), one simple action, one present-tense paragraph; never
-re-describe faces, hair or clothes, never name anyone or anything outside the frame, prefer a static camera, "seconds": number between 2 and {MAX_SECONDS:g},
+first frame, in this order: subject and framing (face large in frame for characters), frozen action, key light and
+rim light, soft background, lens and aperture, color grade, ending with "clean low-noise image, crisp texture, sharp
+focus on the eyes" (or on the main subject), "motion_prompt": English description of what
+moves (subject motion, camera motion, ambient sound), two or three short beats in order joined by "then", one
+present-tense paragraph; give one camera move with a clear end point; when a character moves, say they stay in the same
+spot and their face stays large and centered until the end; in landscapes name what moves (wind, leaves, mist, water)
+with gentle verbs and keep the light steady; never
+re-describe faces, hair or clothes, never name anyone or anything outside the frame, "seconds": number between 2 and {MAX_SECONDS:g},
 "characters": [names present]}}. Tell a story with a setup, an obstacle and a resolution. Vary the framings."""
     raw = await gen_text(prompt, as_json=True)
     m = re.search(r"\[.*\]", raw, re.S)
