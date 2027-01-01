@@ -4478,9 +4478,20 @@ installation() {
   echo "@@FIN@@"
 }
 
+# Cree les commandes "dream" et "ltx" : un petit lanceur, pas un lien, pour que ca marche
+# meme si ce script n'a pas le droit d'execution (cas d'un git clone).
+poser_commande() {
+  local c
+  for c in dream ltx; do
+    rm -f "/usr/local/bin/$c" 2>/dev/null
+    printf '#!/bin/bash\nexec bash %q "$@"\n' "$SOI" > "/usr/local/bin/$c" 2>/dev/null \
+      && chmod 755 "/usr/local/bin/$c"
+  done
+}
+
 lancer() {
   # Installe la commande "dream" ("ltx" reste accepte, c'est la meme chose).
-  ln -sf "$SOI" /usr/local/bin/dream 2>/dev/null; ln -sf "$SOI" /usr/local/bin/ltx 2>/dev/null
+  poser_commande
   if pgrep -f "$SOI _travail" > /dev/null; then
     echo "Installation deja en cours, je l'affiche."
   else
@@ -4562,7 +4573,7 @@ case ${1:-suivi} in
              if demarrer; then ok "ComfyUI n'est plus joignable que depuis le pod"; else exit 1; fi ;;
   mcp-install|reparer-mcp)
              p=$(mcp_pid); [ -n "$p" ] && kill "$p" && sleep 2
-             ln -sf "$SOI" /usr/local/bin/dream 2>/dev/null; ln -sf "$SOI" /usr/local/bin/ltx 2>/dev/null
+             poser_commande
              installer_mcp
              if demarrer_mcp; then ok "MCP : $(mcp_adresse)"; else exit 1; fi ;;
   mcp)       if demarrer_mcp; then ok "$(mcp_adresse)"; else exit 1; fi ;;
