@@ -21,8 +21,10 @@
         "2",
         0
       ],
-      "resize_type": "scale by multiplier",
-      "resize_type.multiplier": "{{scale}}",
+      "resize_type": "scale dimensions",
+      "resize_type.width": "{{width}}",
+      "resize_type.height": "{{height}}",
+      "resize_type.crop": "center",
       "scale_method": "lanczos"
     }
   },

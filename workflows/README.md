@@ -52,7 +52,7 @@ donc un visage tient sur quelques cases. Lightricks règle par défaut son exemp
 ## Finition : `upscale.json`
 
 Agrandit un clip et lui redonne du détail avec SeedVR2 7B (Apache 2.0, nœuds du cœur de ComfyUI), outil MCP
-`upscale_video`. Marqueurs : `{{video}}` (nom renvoyé par `/api/upload/image`), `{{scale}}` (multiplicateur),
+`upscale_video`. Marqueurs : `{{video}}` (nom renvoyé par `/api/upload/image`), `{{width}}` et `{{height}}` (taille finale, nombres pairs),
 `{{strength}}` (part de SeedVR2 mélangée à l'original), `{{prefix}}`. Sortie : nœud `15`.
 
 À 1.0, SeedVR2 rend très net mais accentue les grains de beauté et les imperfections de la peau. Le mélange à 0.5

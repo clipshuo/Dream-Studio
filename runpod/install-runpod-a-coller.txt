@@ -3365,8 +3365,10 @@ WFJSON
         "2",
         0
       ],
-      "resize_type": "scale by multiplier",
-      "resize_type.multiplier": "{{scale}}",
+      "resize_type": "scale dimensions",
+      "resize_type.width": "{{width}}",
+      "resize_type.height": "{{height}}",
+      "resize_type.crop": "center",
       "scale_method": "lanczos"
     }
   },
@@ -4106,13 +4108,15 @@ async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5,
     """Redonne du detail et agrandit un clip avec SeedVR2 7B. target = petit cote voulu en pixels.
     strength : part de SeedVR2 dans le melange avec l'original (1 = brut, accentue trop la peau)."""
     info = await video_info(src)
-    side = min(info["width"], info["height"])
+    sw, sh_ = (1080 if v == 1088 else v // 2 * 2 for v in (info["width"], info["height"]))  # LTX : 1088 au lieu de 1080
+    side = min(sw, sh_)
     fps = info["fps"] or FPS
     total = round(info["duration"] * fps)
     if not side or total < 1:
         raise RuntimeError(f"video illisible : {src}")
-    scale = round(max(1.0, target / side), 4)
-    mpx = info["width"] * info["height"] * scale * scale / 1e6
+    scale = max(1.0, target / side)
+    w, h = round(sw * scale / 2) * 2, round(sh_ * scale / 2) * 2
+    mpx = w * h / 1e6
     segs = upscale_segments(total, max(25, min(97, int(150 / mpx))))
     base = (job or {}).get("step", "upscale")
     work = out.parent / f".up_{uuid.uuid4().hex[:8]}"
@@ -4125,7 +4129,7 @@ async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5,
                 job["step"] = f"{base}, morceau {i + 1}/{len(segs)}"
             cut = work / f"in_{i}.mp4"
             rc, _, err = await sh("ffmpeg", "-y", "-v", "error", "-i", str(src), "-an", "-vf",
-                                  f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS",
+                                  f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS,crop={sw}:{sh_}",
                                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "4", "-pix_fmt", "yuv420p", str(cut))
             if rc != 0:
                 raise RuntimeError(f"ffmpeg (decoupe) : {err[-500:]}")
@@ -4137,7 +4141,7 @@ async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5,
                 up = r.json().get("name", up)
             part = work / f"out_{i}.mp4"
             part.write_bytes(await comfy_run(load_workflow("upscale", {
-                "video": up, "scale": scale, "strength": strength, "prefix": f"dream/up_{out.stem}"})))
+                "video": up, "width": w, "height": h, "strength": strength, "prefix": f"dream/up_{out.stem}"})))
             parts.append(part)
         # Montage a l'image pres : parties seules, et fondu d'un morceau a l'autre sur les images communes.
         cmd, fc, bits = ["ffmpeg", "-y", "-v", "error"], [], []
@@ -4172,7 +4176,7 @@ async def upscale_clip(src: Path, out: Path, target: int, strength: float = 0.5,
     finally:
         shutil.rmtree(work, ignore_errors=True)
         await comfy_free()
-    return f"{info['width']}x{info['height']} agrandi x{scale:g}, en {len(segs)} morceau(x)"
+    return f"{info['width']}x{info['height']} vers {w}x{h}, en {len(segs)} morceau(x)"
 
 
 # ----------------------------------------------------------------- etapes de la chaine
